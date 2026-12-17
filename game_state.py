@@ -13,8 +13,9 @@ from typing import Any
 
 NORMAL_ROUNDS = ("Jeopardy", "Double Jeopardy")
 FINAL_ROUND = "Final Jeopardy"
-BUZZ_SECONDS = 30
-RESPONSE_SECONDS = 5
+DEFAULT_TIMINGS = {
+    "open": 5, "buzz": 15, "respond": 5, "reveal": 5, "auto_respond": 5,
+}
 ROUND_ALIASES = {
     "J!": "Jeopardy",
     "JEOPARDY!": "Jeopardy",
@@ -108,6 +109,12 @@ class GameState:
     current_clue_id: str | None = None
     buzzer_open: bool = False
     timer_deadline: float | None = None
+    timer_phase: str | None = None
+    timings: dict[str, int] = field(default_factory=lambda: DEFAULT_TIMINGS.copy())
+    auto_host: bool = False
+    eligible_voters: set[str] = field(default_factory=set)
+    votes: dict[str, bool] = field(default_factory=dict)
+    buzz_timeout_number: int = 0
     response_expired: bool = False
     response_number: int = 0
     board_number: int = 0
@@ -214,6 +221,8 @@ class GameState:
         while new_id in self.players:
             new_id = secrets.token_urlsafe(12)
         player = Player(id=new_id, name=clean_name)
+        if not self.players and self.status == "board":
+            self.board_selector = new_id
         self.players[new_id] = player
         self.final_entries.setdefault(new_id, FinalEntry())
         return player
@@ -257,7 +266,7 @@ class GameState:
         self.current_round = "Jeopardy"
         self.current_clue_id = None
         self.close_buzzers()
-        self.board_selector = None
+        self.board_selector = next(iter(self.players), None)
         self.board_number += 1
         self.first_buzzer = None
         self.current_respondent = None
@@ -302,6 +311,8 @@ class GameState:
         self.daily_double_active = clue.daily_double
         self.daily_double_player = None
         self.daily_double_wager = clue.value if clue.daily_double else None
+        if not clue.daily_double:
+            self.start_timer("open")
         return clue
 
     def reveal_daily_double(self) -> None:
@@ -330,24 +341,48 @@ class GameState:
         if self.buzzer_open:
             return
         self.buzzer_open = True
-        self.timer_deadline = monotonic() + BUZZ_SECONDS
+        self.start_timer("buzz")
         self.first_buzzer = None
         self.current_respondent = None
 
     def close_buzzers(self) -> None:
         self.buzzer_open = False
         self.timer_deadline = None
+        self.timer_phase = None
         self.response_expired = False
+        self.eligible_voters.clear()
+        self.votes.clear()
+
+    def set_timings(self, timings: Any) -> None:
+        if not isinstance(timings, dict) or timings.keys() != DEFAULT_TIMINGS.keys():
+            raise ValueError("Provide every timing setting.")
+        if any(type(value) is not int or not 1 <= value <= 300 for value in timings.values()):
+            raise ValueError("Timing settings must be whole seconds from 1 to 300.")
+        self.timings = timings.copy()
+
+    def start_timer(self, phase: str, duration: str | None = None) -> None:
+        self.timer_phase = phase
+        self.timer_deadline = monotonic() + self.timings[duration or phase]
 
     def expire_timer(self) -> bool:
         if self.timer_deadline is None or monotonic() < self.timer_deadline:
             return False
-        self.timer_deadline = None
-        if self.buzzer_open:
-            self.display_answer()
-            self.close_clue()
-        else:
+        phase = self.timer_phase
+        self.timer_deadline = self.timer_phase = None
+        if phase == "open":
+            self.open_buzzers()
+        elif phase == "buzz":
+            self.buzz_timeout_number += 1
+            self.finish_clue()
+        elif phase == "respond":
             self.response_expired = True
+        elif phase == "auto_respond":
+            self.begin_voting()
+        elif phase == "vote":
+            self.finish_voting()
+            self.return_to_board()
+        elif phase == "reveal":
+            self.return_to_board()
         return True
 
     def buzz(self, player_id: str) -> bool:
@@ -361,7 +396,7 @@ class GameState:
         self.first_buzzer = player_id
         self.current_respondent = player_id
         self.buzzer_open = False
-        self.timer_deadline = monotonic() + RESPONSE_SECONDS
+        self.start_timer("auto_respond" if self.auto_host else "respond")
         self.response_number += 1
         return True
 
@@ -377,7 +412,7 @@ class GameState:
         self.players[player_id].score += amount
         self.judged_respondents.add(player_id)
         self.board_selector = player_id
-        self.close_clue()
+        self.finish_clue()
 
     def mark_incorrect(self, wager: int | None = None) -> None:
         player_id = self.daily_double_player if self.daily_double_active else self.current_respondent
@@ -392,14 +427,49 @@ class GameState:
         self.close_buzzers()
         self.first_buzzer = None
         self.current_respondent = None
-        if self.daily_double_active:
-            self.close_clue()
-        elif self.reopen_after_incorrect:
-            if self.players.keys() - self.locked_out:
-                self.open_buzzers()
-            else:
-                self.display_answer()
-                self.close_clue()
+        if self.daily_double_active or not self.reopen_after_incorrect:
+            self.finish_clue()
+        else:
+            self.open_buzzers()
+
+    def begin_voting(self) -> None:
+        self.answer_revealed = True
+        self.eligible_voters = {
+            pid for pid, player in self.players.items()
+            if player.connected and pid != self.current_respondent
+        }
+        self.start_timer("vote", "reveal")
+        if not self.eligible_voters:
+            self.finish_voting()
+
+    def vote_response(self, player_id: str, response_number: int, correct: bool) -> None:
+        self.expire_timer()
+        if (self.timer_phase != "vote" or response_number != self.response_number
+                or player_id not in self.eligible_voters or player_id in self.votes
+                or type(correct) is not bool):
+            raise ValueError("This team cannot vote on this response.")
+        self.votes[player_id] = correct
+        if self.votes.keys() == self.eligible_voters:
+            self.finish_voting()
+
+    def finish_voting(self) -> None:
+        deadline = self.timer_deadline
+        player = self.players.get(self.current_respondent)
+        if player:
+            correct = 2 * sum(self.votes.values()) >= len(self.votes)
+            if correct:
+                player.score += self._score_amount()
+                self.board_selector = player.id
+            elif self.incorrect_subtracts_points:
+                player.score -= self._score_amount()
+        self.close_clue()
+        self.timer_phase = "reveal"
+        self.timer_deadline = deadline
+
+    def finish_clue(self) -> None:
+        self.answer_revealed = True
+        self.close_clue()
+        self.start_timer("reveal")
 
     def display_answer(self) -> None:
         if not self.current_clue:
@@ -550,6 +620,16 @@ class GameState:
             "current_clue": clue,
             "buzzer_open": self.buzzer_open,
             "timer_remaining": max(0, self.timer_deadline - monotonic()) if self.timer_deadline is not None else None,
+            "timer_phase": self.timer_phase,
+            "buzz_timeout_number": self.buzz_timeout_number,
+            "can_vote": self.timer_phase == "vote" and player_id in self.eligible_voters and player_id not in self.votes,
+            "has_voted": player_id in self.votes,
+            "revealed_answer": (
+                self.current_clue.answer
+                if clue and self.answer_revealed
+                and not (self.status == "final" and self.final_phase == "wagers")
+                else None
+            ),
             "response_expired": self.response_expired,
             "response_number": self.response_number,
             "board_number": self.board_number,
@@ -578,7 +658,6 @@ class GameState:
         state = self.public_state()
         state.update({"join_url": join_url, "qr_url": qr_url})
         state["answer_revealed"] = self.answer_revealed
-        state["revealed_answer"] = self.current_clue.answer if self.answer_revealed and self.current_clue else None
         state["final_reveals"] = [
             {
                 "player": self.players[pid].public_dict(),
@@ -598,6 +677,8 @@ class GameState:
         state = self.display_state(join_url, qr_url)
         state["current_clue"] = self.current_clue.host_dict() if self.current_clue else None
         state["answers_visible"] = True
+        state["timings"] = self.timings.copy()
+        state["auto_host"] = self.auto_host
         state["game_selection"] = self.current_game_selection
         state["game_options"] = self.game_options
         state["source_clue_count"] = len(self.source_clues)

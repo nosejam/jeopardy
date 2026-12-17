@@ -46,6 +46,8 @@
         <button data-action="end">End</button>
         <button data-action="reset" class="danger">Reset</button>
         <label class="toggle"><input id="muteToggle" type="checkbox"> Mute</label>
+        <label class="toggle"><input id="autoHostToggle" type="checkbox" role="switch" disabled> Auto-host</label>
+        <button id="timeSettingsButton" type="button" disabled>Time Settings</button>
       </div>
     </header>
 
@@ -98,11 +100,25 @@
       <button type="button" data-verdict="incorrect" class="incorrect">Incorrect</button>
     </div>
   </dialog>
+  <dialog id="timeSettings" aria-labelledby="timeSettingsTitle">
+    <form id="timingsForm" class="stack">
+      <h2 id="timeSettingsTitle">Time Settings</h2>
+      <label>Open buzzers after (seconds)<input name="open" type="number" min="1" max="300" required></label>
+      <label>Time to buzz (seconds)<input name="buzz" type="number" min="1" max="300" required></label>
+      <label>Manual response time (seconds)<input name="respond" type="number" min="1" max="300" required></label>
+      <label>Show response / vote (seconds)<input name="reveal" type="number" min="1" max="300" required></label>
+      <label>Auto-host response time (seconds)<input name="auto_respond" type="number" min="1" max="300" required></label>
+      <div class="response-actions">
+        <button id="cancelTimeSettings" type="button">Cancel</button>
+        <button class="primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
   <script src="/static/js/audio.js?v=2"></script>
-  <script src="/static/js/clue-timer.js"></script>
+  <script src="/static/js/clue-timer.js?v=2"></script>
   <script>window.JEOPARDY_GAME_CODE = "{{ game_code }}";</script>
   <script src="/static/js/room-reconnect.js"></script>
-  <script src="/static/js/host.js?v=10"></script>
+  <script src="/static/js/host.js?v=11"></script>
   {% endif %}
 </body>
 </html>

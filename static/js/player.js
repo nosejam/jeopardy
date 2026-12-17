@@ -11,6 +11,14 @@ const updateClueTimer = createClueTimer(document.getElementById("playerClueTimer
 const finalPanel = document.getElementById("finalPanel");
 const wagerForm = document.getElementById("wagerForm");
 const answerForm = document.getElementById("answerForm");
+const responseVote = document.getElementById("responseVote");
+const voteButtons = document.getElementById("voteButtons");
+let votingResponseNumber = null;
+voteButtons.querySelectorAll("[data-vote]").forEach(button => {
+  button.addEventListener("click", () => send({
+    action: "vote_response", response_number: votingResponseNumber, correct: button.dataset.vote === "correct"
+  }));
+});
 const gameBase = `/g/${window.JEOPARDY_GAME_CODE}`;
 const playerIdKey = `jeopardyPlayerId:${window.JEOPARDY_GAME_CODE}`;
 const playerNameKey = `jeopardyPlayerName:${window.JEOPARDY_GAME_CODE}`;
@@ -137,7 +145,23 @@ function render(state) {
   finalPanel.classList.toggle("hidden", !isFinal);
   updateClueTimer(state);
   renderNormal(state);
+  renderRevealedResponse(state);
   renderFinal(state);
+}
+
+function renderRevealedResponse(state) {
+  const voting = state.timer_phase === "vote";
+  const revealed = state.revealed_answer != null;
+  votingResponseNumber = voting ? state.response_number : null;
+  responseVote.classList.toggle("hidden", !revealed);
+  buzzButton.hidden = revealed;
+  if (!revealed) return;
+  document.getElementById("votePrompt").textContent = state.can_vote
+    ? "Did " + state.first_buzzer_name + " answer correctly?"
+    : "Correct response";
+  document.getElementById("voteResponse").textContent = state.revealed_answer;
+  voteButtons.hidden = !state.can_vote;
+  document.getElementById("voteStatus").hidden = !state.has_voted;
 }
 
 function renderCluePicker(state) {
@@ -176,7 +200,9 @@ function renderNormal(state) {
   buzzButton.textContent = state.eligible_to_buzz ? "BUZZ" : "WAIT";
 
   const message = document.getElementById("buzzMessage");
-  if (state.first_buzzer === playerId) {
+  if (state.revealed_answer != null) {
+    message.textContent = "";
+  } else if (state.first_buzzer === playerId) {
     message.textContent = "YOU BUZZED FIRST";
     buzzButton.textContent = "BUZZED";
   } else if (state.first_buzzer_name) {

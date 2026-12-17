@@ -2,7 +2,7 @@ let hostSocket = null;
 let hostState = null;
 let lastHostState = {};
 const responseDialog = document.getElementById("responseDialog");
-const updateHostTimer = createClueTimer(document.getElementById("hostClueTimer"));
+const updateHostTimer = createClueTimer(document.getElementById("hostClueTimer"), { sound: true });
 const updateResponseTimer = createClueTimer(document.getElementById("responseTimer"), { sound: true });
 responseDialog.addEventListener("cancel", event => event.preventDefault());
 responseDialog.querySelectorAll("[data-verdict]").forEach(button => {
@@ -37,6 +37,26 @@ document.getElementById("ddApply").addEventListener("click", () => {
   });
 });
 const muteToggle = document.getElementById("muteToggle");
+const autoHostToggle = document.getElementById("autoHostToggle");
+const timeSettingsButton = document.getElementById("timeSettingsButton");
+const timeSettings = document.getElementById("timeSettings");
+const timingsForm = document.getElementById("timingsForm");
+autoHostToggle.addEventListener("change", () => sendHost({
+  action: "set_auto_host", enabled: autoHostToggle.checked
+}));
+timeSettingsButton.addEventListener("click", () => {
+  for (const [key, value] of Object.entries(hostState.timings)) {
+    timingsForm.elements.namedItem(key).value = value;
+  }
+  timeSettings.showModal();
+});
+document.getElementById("cancelTimeSettings").addEventListener("click", () => timeSettings.close());
+timingsForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const timings = Object.fromEntries(Array.from(new FormData(timingsForm), ([key, value]) => [key, Number(value)]));
+  sendHost({ action: "set_timings", timings });
+  timeSettings.close();
+});
 if (window.JeopardyAudio) {
   muteToggle.checked = JeopardyAudio.isMuted();
   muteToggle.addEventListener("change", () => JeopardyAudio.setMuted(muteToggle.checked));
@@ -109,6 +129,9 @@ function renderHost(state) {
   }
   lastHostState = state;
   hostState = state;
+  autoHostToggle.disabled = false;
+  autoHostToggle.checked = state.auto_host;
+  timeSettingsButton.disabled = false;
   renderPlayers(state);
   renderGameSelection(state);
   renderHostBoard(state);
@@ -183,7 +206,9 @@ function renderHostBoard(state) {
 }
 
 function renderResponseDialog(state) {
-  const judging = state.status === "clue" && !state.daily_double_active && state.current_respondent && state.current_clue;
+  const judging = state.status === "clue" && !state.daily_double_active
+    && state.current_respondent && state.current_clue && !state.answer_revealed
+    && state.timer_phase !== "auto_respond";
   updateHostTimer(judging ? {} : state);
   updateResponseTimer(judging ? state : {});
   if (!judging) {
@@ -227,7 +252,7 @@ function renderHostClue(state) {
   });
   setActionDisabled("open_buzzers", state.status !== "clue" || state.daily_double_active || state.answer_revealed || state.buzzer_open || Boolean(state.current_respondent));
   setActionDisabled("close_buzzers", !state.buzzer_open);
-  setActionDisabled("display_answer", !clue || state.answer_revealed);
+  setActionDisabled("display_answer", !clue || state.answer_revealed || state.timer_phase === "auto_respond");
 }
 
 function renderFinalHost(state) {

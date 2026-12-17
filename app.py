@@ -119,7 +119,7 @@ class ConnectionManager:
         for ws, payload in messages:
             try:
                 await ws.send_json(payload)
-            except RuntimeError:
+            except (RuntimeError, WebSocketDisconnect):
                 stale.append(("unknown", ws, None))
         for _, ws, _ in stale:
             self.hosts.discard(ws)
@@ -473,6 +473,8 @@ async def handle_player_message(room: GameRoom, player_id: str, message: dict[st
             room.state.buzz(player_id)
         elif action == "select_clue":
             room.state.pick_clue(str(message.get("clue_id")), message.get("board_number"), player_id)
+        elif action == "vote_response":
+            room.state.vote_response(player_id, message.get("response_number"), message.get("correct"))
         elif action == "final_wager":
             room.state.submit_final_wager(player_id, int(message.get("wager", 0)))
         elif action == "final_answer":
@@ -487,6 +489,13 @@ async def handle_host_message(room: GameRoom, message: dict[str, Any]) -> None:
     try:
         if action == "start":
             room.state.start_game()
+        elif action == "set_timings":
+            room.state.set_timings(message.get("timings"))
+        elif action == "set_auto_host":
+            enabled = message.get("enabled")
+            if type(enabled) is not bool:
+                raise ValueError("Auto-host must be on or off.")
+            room.state.auto_host = enabled
         elif action == "set_game_selection":
             room.state.set_game_selection(str(message.get("selection", "random")))
         elif action == "set_round":
@@ -504,12 +513,17 @@ async def handle_host_message(room: GameRoom, message: dict[str, Any]) -> None:
         elif action == "close_buzzers":
             room.state.close_buzzers()
         elif action in {"correct", "incorrect"}:
+            if room.state.timer_phase in {"auto_respond", "vote"}:
+                raise ValueError("Auto-host is judging this response.")
             if not room.state.daily_double_active and message.get("response_number") != room.state.response_number:
                 raise ValueError("This response is no longer active.")
             mark = room.state.mark_correct if action == "correct" else room.state.mark_incorrect
             mark(_optional_int(message.get("wager")))
         elif action == "display_answer":
-            room.state.display_answer()
+            if room.state.status in {"clue", "clue_complete"} and room.state.current_clue:
+                room.state.finish_clue()
+            else:
+                room.state.display_answer()
         elif action == "close_clue":
             room.state.close_clue(mark_used=bool(message.get("mark_used", True)))
         elif action == "return_board":

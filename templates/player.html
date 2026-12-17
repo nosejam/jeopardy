@@ -41,6 +41,15 @@
       <div id="currentClue" class="phone-clue">Wait for the host to select a clue.</div>
       <div id="buzzMessage" class="buzz-message"></div>
       <p id="playerClueTimer" class="clue-timer" hidden></p>
+      <section id="responseVote" class="stack hidden">
+        <h2 id="votePrompt"></h2>
+        <p id="voteResponse" class="answer-box"></p>
+        <div id="voteButtons" class="response-actions">
+          <button type="button" data-vote="correct" class="correct">Correct</button>
+          <button type="button" data-vote="incorrect" class="incorrect">Incorrect</button>
+        </div>
+        <p id="voteStatus" hidden>Vote submitted</p>
+      </section>
       <button id="buzzButton" class="buzz-button" disabled>BUZZ</button>
     </section>
 
@@ -62,8 +71,8 @@
     </section>
   </main>
   <script>window.JEOPARDY_GAME_CODE = "{{ game_code }}";</script>
-  <script src="/static/js/clue-timer.js"></script>
+  <script src="/static/js/clue-timer.js?v=2"></script>
   <script src="/static/js/room-reconnect.js"></script>
-  <script src="/static/js/player.js?v=5"></script>
+  <script src="/static/js/player.js?v=7"></script>
 </body>
 </html>

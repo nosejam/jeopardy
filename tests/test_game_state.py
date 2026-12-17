@@ -171,31 +171,38 @@ def test_clue_timeout_and_board_control(monkeypatch):
     first = state.add_or_update_player("first", "First Team")
     second = state.add_or_update_player("second", "Second Team")
     state.start_game()
+    assert state.public_state(first.id)["can_pick_clue"]
+    assert not state.public_state(second.id)["can_pick_clue"]
     regular = [clue for clue in state.clues.values() if clue.round == "Jeopardy" and not clue.daily_double]
     state.pick_clue(regular[0].id, state.board_number)
-    state.open_buzzers()
-    assert state.timer_deadline == 130
-    now = 130
+    assert state.timer_deadline == 105
+    now = 105
+    assert state.expire_timer() and state.buzzer_open
+    assert state.timer_deadline == 120
+    now = 120
     assert not state.buzz(first.id)
     assert state.status == "clue_complete"
     assert state.answer_revealed and regular[0].used
     assert first.score == second.score == 0
 
-    state.return_to_board()
+    assert state.buzz_timeout_number == 1
+    now = 125
+    assert state.expire_timer() and state.status == "board"
     state.pick_clue(regular[1].id, state.board_number)
     state.open_buzzers()
     assert state.buzz(first.id)
-    assert state.timer_deadline == 135
-    now = 135
+    assert state.timer_deadline == 130
+    now = 130
     assert state.expire_timer() and state.response_expired
     state.mark_incorrect()
     assert first.score == -regular[1].value
-    assert state.buzzer_open and state.timer_deadline == 165
+    assert state.buzzer_open and state.timer_deadline == 145
     assert not state.buzz(first.id)
     assert state.buzz(second.id)
     state.mark_correct()
-    assert state.timer_deadline is None
-    state.return_to_board()
+    assert state.answer_revealed and state.timer_deadline == 135
+    now = 135
+    assert state.expire_timer()
     assert state.public_state(second.id)["can_pick_clue"]
     with pytest.raises(ValueError):
         state.pick_clue(regular[2].id, state.board_number, first.id)
@@ -203,6 +210,46 @@ def test_clue_timeout_and_board_control(monkeypatch):
     with pytest.raises(ValueError):
         state.pick_clue(regular[3].id, state.board_number)
     assert state.current_clue is regular[2]
+
+
+@pytest.mark.parametrize(("ballots", "award"), [
+    ((True, False), 1), ((False, False), -1), ((False, None), -1), ((None, None), 1),
+])
+def test_auto_host_team_vote(monkeypatch, ballots, award):
+    now = 100
+    monkeypatch.setattr(game_state, "monotonic", lambda: now)
+    state = make_state()
+    state.auto_host = True
+    for pid in ("a", "b", "c"):
+        state.add_or_update_player(pid, pid)
+        state.connect_player(pid)
+    state.connect_player("b")
+    state.start_game()
+    clue = first_regular_clue(state)
+    state.pick_clue(clue.id, state.board_number, "a")
+    state.open_buzzers()
+    assert state.buzz("c") and state.timer_deadline == 105
+    assert state.public_state("a")["revealed_answer"] is None
+    now = 105
+    assert state.expire_timer() and state.timer_phase == "vote"
+    assert state.public_state("a")["revealed_answer"] == clue.answer
+    for bad_id, number in (("c", state.response_number), ("a", state.response_number - 1)):
+        with pytest.raises(ValueError):
+            state.vote_response(bad_id, number, True)
+    for pid, vote in zip(("b", "a"), ballots):
+        if vote is not None:
+            state.vote_response(pid, state.response_number, vote)
+    if None not in ballots:
+        assert state.timer_phase == "reveal"
+        assert state.public_state("a")["revealed_answer"] == clue.answer
+    with pytest.raises(ValueError):
+        state.vote_response("b", state.response_number, True if ballots[0] is not None else None)
+    assert not state.buzz("b")
+    now = 110
+    assert state.expire_timer() and state.status == "board"
+    assert state.public_state("a")["revealed_answer"] is None
+    assert clue.used and state.players["c"].score == award * clue.value
+    assert state.board_selector == ("c" if award == 1 else "a")
 
 
 def test_multiple_devices_on_same_team_buzz_for_one_player():
@@ -424,17 +471,18 @@ def test_player_public_state_does_not_include_answers():
     assert host["current_clue"]["answer"] == clue.answer
 
 
-def test_display_answer_only_reveals_to_display_and_host_payloads():
+def test_display_answer_reveals_to_players_as_well_as_display_and_host():
     state = make_state()
     player = state.add_or_update_player("p1", "Sarah")
     clue = first_regular_clue(state)
     state.select_clue(clue.id)
+    assert state.public_state(player.id)["revealed_answer"] is None
     state.display_answer()
 
     public = state.public_state(player.id)
     display = state.display_state("http://127.0.0.1:8000", "/qr")
     host = state.host_state("http://127.0.0.1:8000", "/qr")
 
-    assert "revealed_answer" not in public
+    assert public["revealed_answer"] == clue.answer
     assert display["revealed_answer"] == clue.answer
     assert host["revealed_answer"] == clue.answer

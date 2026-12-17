@@ -75,7 +75,8 @@ function renderClue(state) {
   document.getElementById("clueValue").textContent = clue.value ? `$${clue.value}` : "";
   document.getElementById("clueText").textContent = waitingForFinalWagers ? "" : (state.answer_revealed ? (state.revealed_answer || "") : (state.status === "daily_double_intro" ? "DAILY DOUBLE" : (clue.clue || "")));
   const buzzerState = document.getElementById("buzzerState");
-  if (state.answer_revealed) buzzerState.textContent = "CORRECT RESPONSE";
+  if (state.timer_phase === "vote") buzzerState.textContent = "VOTE ON YOUR PHONE";
+  else if (state.answer_revealed) buzzerState.textContent = "CORRECT RESPONSE";
   else if (waitingForFinalWagers) buzzerState.textContent = "FINAL JEOPARDY";
   else if (state.first_buzzer_name) buzzerState.textContent = `${state.first_buzzer_name} BUZZED FIRST!`;
   else if (state.buzzer_open) buzzerState.textContent = "BUZZERS OPEN";

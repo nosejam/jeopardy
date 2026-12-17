@@ -131,15 +131,17 @@ input, select, textarea {
 .display-clue-timer { color: var(--gold); font-size: 2rem; }
 #cluePicker h3 { margin: 0 0 0.4rem; overflow-wrap: anywhere; }
 .clue-picker-values { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-#responseDialog {
+#responseDialog, #timeSettings {
   width: min(30rem, calc(100% - 2rem));
   border: 1px solid #d9deea;
   border-radius: 8px;
   padding: 1.25rem;
   overflow-wrap: anywhere;
 }
-#responseDialog::backdrop { background: rgba(0, 0, 0, 0.55); }
-#responseDialog h2 { margin: 0; }
+#responseDialog::backdrop, #timeSettings::backdrop { background: rgba(0, 0, 0, 0.55); }
+#responseDialog h2, #timeSettings h2 { margin: 0; }
+#responseVote .answer-box { margin: 0; overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
 .response-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
 
 .display-body {
