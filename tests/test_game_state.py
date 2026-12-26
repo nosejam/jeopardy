@@ -1,7 +1,7 @@
 import pytest
 
 import game_state
-from game_state import GameState, load_clues_from_text
+from game_state import ClueBank, GameState, load_clues_from_text
 
 
 TEST_CSV = """round,category,value,clue,answer,accepted_answers,daily_double
@@ -120,6 +120,59 @@ def test_load_game_replaces_clues_and_resets_current_game_only():
     assert state.status == "lobby"
     assert state.current_clue is None
     assert state.buzzer_open is False
+
+
+def test_indexed_games_seek_logical_records_and_preserve_generated_ids(tmp_path, monkeypatch):
+    csv_text = (
+        "round,category,value,clue,answer,game_id\r\n"
+        'J!,Test,200,"First line,\r\nsecond line",One,10\r\n'
+        "J!,Other,400,Another clue,Two,2\r\n"
+        "FJ!,Final,0,Last clue,Three,10\r\n"
+    )
+    path = tmp_path / "bank.csv"
+    path.write_bytes(csv_text.encode("utf-8-sig"))
+    bank = ClueBank.from_csv(path)
+    assert bank.options == ["2", "10"]
+    assert bank.count == 3 and not bank.memory
+    expected = {key: c for key, c in game_state.load_clues(path).items() if c.game_id == "10"}
+    parsed = []
+    parse = game_state._parse_clue
+
+    def record_parse(index, row):
+        parsed.append(index)
+        return parse(index, row)
+
+    monkeypatch.setattr(game_state, "_parse_clue", record_parse)
+    assert bank.select("10") == expected
+    assert parsed == [1, 3]
+
+
+def test_shared_bank_keeps_boards_and_uploads_private(tmp_path):
+    rows = ["category,clue,correct_response,value,round,game_id,clue_id"]
+    for game_id in ("1", "2"):
+        for category in range(6):
+            for value in (200, 400, 600, 800, 1000):
+                rows.append(f"Cat {category},Prompt,Response,{value},J!,{game_id},{category}-{value}")
+        rows.append(f"Last,Final prompt,Final response,0,FJ!,{game_id},final")
+    path = tmp_path / "bank.csv"
+    path.write_text("\n".join(rows))
+    bank = ClueBank.from_csv(path)
+    first = GameState(title="One", bank=bank)
+    second = GameState(title="Two", bank=bank)
+    assert first.bank is second.bank
+    assert len(first.clues) == 31
+    assert first.host_state("", "")["source_clue_count"] == 62
+    for room in (first, second):
+        room.set_game_selection("2")
+        room.start_game()
+        assert len(room.clues) == 31
+    first.clues["2:0-200"].used = True
+    assert not second.clues["2:0-200"].used
+    first.load_source(load_clues_from_text(TEST_CSV))
+    assert first.bank.path is None and first.game_options == []
+    assert second.bank is bank and second.game_options == ["1", "2"]
+    second.set_game_selection("1")
+    assert all(c.game_id == "1" for c in second.clues.values())
 
 
 def test_game_selection_loads_specific_game_id():

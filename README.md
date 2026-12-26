@@ -71,6 +71,11 @@ Use the address on the same Wi-Fi network as the phones, usually something like 
 
 ## Clue CSV Format
 
+The server scans the configured CSV once at startup to index game IDs, categories,
+values, and row locations. Rooms share that index and read their selected clues
+from the CSV on demand. Restart the server after replacing or editing the file
+so the index matches the new contents. Host uploads stay in memory in their own room.
+
 The legacy sample CSV header is:
 
 ```csv
@@ -99,6 +104,10 @@ When the host selects `Random`, the app groups the loaded clue source by categor
 Host-uploaded CSVs are parsed in memory for that game room and are not written to disk. Restarting the server returns new games to the configured default clue source.
 
 ## Teams
+
+The default limit is 24 teams per room. Phones joining an existing team share
+its slot. A room expires after 30 minutes with every phone, host and display
+disconnected. The server checks once per minute and discards the room's uploaded clues.
 
 The first person on a team enters a display name to create it. Additional phones can join that same team from the join page by tapping the existing team name. Every phone on a team can buzz for the team. In Final Jeopardy, the first wager or response submitted by any team member locks that team’s entry.
 

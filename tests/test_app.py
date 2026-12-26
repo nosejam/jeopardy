@@ -1,8 +1,66 @@
+import asyncio
+from unittest.mock import AsyncMock
+
 from fastapi.testclient import TestClient
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
 import app
+
+
+def test_empty_room_expires_after_last_disconnect(monkeypatch):
+    async def run():
+        room = app.create_room()
+        never_joined = app.create_room()
+        now = room.empty_since
+        monkeypatch.setattr(app, "monotonic", lambda: now)
+        display = AsyncMock()
+        await room.manager.add("display", display)
+        now = never_joined.empty_since + app.ROOM_IDLE_SECONDS
+        app.expire_rooms()
+        assert never_joined.code not in app.ROOMS
+        assert room.code in app.ROOMS
+        await room.manager.remove("display", display)
+        now += app.ROOM_IDLE_SECONDS - 1
+        app.expire_rooms()
+        assert room.code in app.ROOMS
+        await room.manager.add("display", display)
+        now += 2
+        app.expire_rooms()
+        assert room.code in app.ROOMS
+        await room.manager.remove("display", display)
+        now += app.ROOM_IDLE_SECONDS
+        app.expire_rooms()
+        assert room.code not in app.ROOMS
+
+    asyncio.run(run())
+
+
+def test_thirty_phones_share_team_slots_and_broadcast_one_winning_buzz():
+    async def run():
+        room = app.create_room()
+        state = room.state
+        phones = []
+        for index in range(30):
+            team_id = str(index % 24)
+            team = state.add_or_update_player(team_id, team_id)
+            phone = AsyncMock()
+            await room.manager.add("player", phone, team.id)
+            phones.append((team.id, phone))
+        assert len(state.players) == 24
+        with pytest.raises(ValueError, match="full"):
+            state.add_or_update_player(None, "Extra")
+        state.select_clue(next(c.id for c in state.clues.values() if not c.daily_double))
+        state.open_buzzers()
+        await asyncio.gather(*(app.handle_player_message(room, pid, {"action": "buzz"}) for pid, _ in phones))
+        assert state.first_buzzer == phones[0][0]
+        for pid, phone in phones:
+            phone.send_json.assert_awaited_once()
+            await room.manager.remove("player", phone, pid)
+        assert room.empty_since is not None
+        app.ROOMS.pop(room.code)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("role", ["display", "host", "player"])

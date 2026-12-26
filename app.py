@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from email import policy
 from email.parser import BytesParser
@@ -19,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from game_state import FINAL_ROUND, GameState, load_clues, load_clues_from_text, local_ip
+from game_state import FINAL_ROUND, ClueBank, GameState, load_clues_from_text, local_ip
 
 
 ROOT = Path(__file__).parent
@@ -32,12 +33,32 @@ def load_config() -> dict[str, Any]:
 
 
 CONFIG = load_config()
-DEFAULT_SOURCE_CLUES = load_clues(ROOT / CONFIG.get("question_csv", "data/jeopardy_clue_bank.csv"))
+DEFAULT_BANK = ClueBank.from_csv(ROOT / CONFIG.get("question_csv", "data/jeopardy_clue_bank.csv"))
 HOST_PIN = str(CONFIG.get("host_pin", "2468"))
 HOST_COOKIE = "jeopardy_host_auth"
 MAX_CLUE_UPLOAD_BYTES = 2_000_000
 
-app = FastAPI(title=CONFIG.get("game_title", "Jeopardy Game"))
+ROOM_IDLE_SECONDS = 30 * 60
+
+
+async def cleanup_rooms() -> None:
+    while True:
+        await asyncio.sleep(60)
+        expire_rooms()
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    cleanup = asyncio.create_task(cleanup_rooms())
+    try:
+        yield
+    finally:
+        cleanup.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup
+
+
+app = FastAPI(title=CONFIG.get("game_title", "Jeopardy Game"), lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 templates = Jinja2Templates(directory=ROOT / "templates")
 
@@ -53,8 +74,12 @@ class ConnectionManager:
         self.timer_handle: asyncio.TimerHandle | None = None
         self.scheduled_deadline: float | None = None
 
-    async def add(self, role: str, websocket: WebSocket, player_id: str | None = None) -> None:
+    async def add(self, role: str, websocket: WebSocket, player_id: str | None = None) -> bool:
         await websocket.accept()
+        if ROOMS.get(self.room.code) is not self.room:
+            await websocket.close(code=4004, reason="Game expired")
+            return False
+        self.room.empty_since = None
         async with self.lock:
             if role == "host":
                 self.hosts.add(websocket)
@@ -63,6 +88,7 @@ class ConnectionManager:
             elif player_id:
                 self.players.setdefault(player_id, set()).add(websocket)
                 self.room.state.connect_player(player_id)
+        return True
 
     async def remove(self, role: str, websocket: WebSocket, player_id: str | None = None) -> None:
         async with self.lock:
@@ -72,11 +98,13 @@ class ConnectionManager:
                 self.displays.discard(websocket)
             elif player_id:
                 sockets = self.players.get(player_id)
-                if sockets:
-                    sockets.discard(websocket)
+                if sockets and websocket in sockets:
+                    sockets.remove(websocket)
+                    self.room.state.disconnect_player(player_id)
                     if not sockets:
                         self.players.pop(player_id, None)
-                self.room.state.disconnect_player(player_id)
+            if not (self.players or self.hosts or self.displays) and self.room.empty_since is None:
+                self.room.empty_since = monotonic()
 
     async def broadcast(self) -> None:
         self.schedule_timer()
@@ -107,25 +135,19 @@ class ConnectionManager:
     async def send_state(self) -> None:
         join_url = get_join_url(self.room.code)
         qr_url = f"/g/{self.room.code}/qr"
-        messages: list[tuple[WebSocket, dict[str, Any]]] = []
+        messages: list[tuple[str, WebSocket, str | None, dict[str, Any]]] = []
         for ws in list(self.hosts):
-            messages.append((ws, {"type": "state", "state": self.room.state.host_state(join_url, qr_url)}))
+            messages.append(("host", ws, None, {"type": "state", "state": self.room.state.host_state(join_url, qr_url)}))
         for ws in list(self.displays):
-            messages.append((ws, {"type": "state", "state": self.room.state.display_state(join_url, qr_url)}))
+            messages.append(("display", ws, None, {"type": "state", "state": self.room.state.display_state(join_url, qr_url)}))
         for pid, sockets in list(self.players.items()):
             for ws in list(sockets):
-                messages.append((ws, {"type": "state", "state": self.room.state.public_state(pid)}))
-        stale: list[tuple[str, WebSocket, str | None]] = []
-        for ws, payload in messages:
+                messages.append(("player", ws, pid, {"type": "state", "state": self.room.state.public_state(pid)}))
+        for role, ws, pid, payload in messages:
             try:
                 await ws.send_json(payload)
             except (RuntimeError, WebSocketDisconnect):
-                stale.append(("unknown", ws, None))
-        for _, ws, _ in stale:
-            self.hosts.discard(ws)
-            self.displays.discard(ws)
-            for sockets in self.players.values():
-                sockets.discard(ws)
+                await self.remove(role, ws, pid)
 
 
 @dataclass
@@ -133,6 +155,7 @@ class GameRoom:
     code: str
     state: GameState
     host_token: str | None = None
+    empty_since: float | None = field(default_factory=monotonic)
     manager: ConnectionManager = field(init=False)
 
     def __post_init__(self) -> None:
@@ -149,7 +172,7 @@ def create_state() -> GameState:
         reopen_after_incorrect=bool(CONFIG.get("reopen_after_incorrect", True)),
         maximum_players=int(CONFIG.get("maximum_players", 24)),
         sound_enabled=bool(CONFIG.get("sound_enabled", True)),
-        clues=DEFAULT_SOURCE_CLUES,
+        bank=DEFAULT_BANK,
     )
 
 
@@ -174,9 +197,23 @@ def get_room(game_code: str) -> GameRoom:
     return room
 
 
-DEFAULT_ROOM = create_room()
-STATE = DEFAULT_ROOM.state
-MANAGER = DEFAULT_ROOM.manager
+def expire_rooms() -> None:
+    cutoff = monotonic() - ROOM_IDLE_SECONDS
+    for code, room in list(ROOMS.items()):
+        if room.empty_since is not None and room.empty_since <= cutoff:
+            room.state.close_buzzers()
+            room.manager.schedule_timer()
+            del ROOMS[code]
+
+
+default_room_code: str | None = None
+
+
+def default_room() -> GameRoom:
+    global default_room_code
+    if default_room_code not in ROOMS:
+        default_room_code = create_room().code
+    return ROOMS[default_room_code]
 
 
 def get_join_url(game_code: str) -> str:
@@ -216,7 +253,7 @@ async def legacy_display_page() -> RedirectResponse:
 
 @app.get("/host", response_class=HTMLResponse)
 async def legacy_host_page() -> RedirectResponse:
-    return RedirectResponse(f"/g/{DEFAULT_ROOM.code}/host", status_code=303)
+    return RedirectResponse(f"/g/{default_room().code}/host", status_code=303)
 
 
 @app.get("/g/{game_code}", response_class=HTMLResponse)
@@ -310,7 +347,7 @@ async def host_login(request: Request, game_code: str) -> Response:
 
 @app.get("/qr")
 async def legacy_qr() -> Response:
-    return await qr(DEFAULT_ROOM.code)
+    return await qr(default_room().code)
 
 
 @app.get("/g/{game_code}/qr")
@@ -324,12 +361,12 @@ async def qr(game_code: str) -> Response:
 
 @app.get("/api/state")
 async def legacy_api_state() -> JSONResponse:
-    return await api_state(DEFAULT_ROOM.code)
+    return await api_state(default_room().code)
 
 
 @app.post("/host/clues")
 async def legacy_host_clue_upload(request: Request) -> Response:
-    return await host_clue_upload(DEFAULT_ROOM.code, request)
+    return await host_clue_upload(default_room().code, request)
 
 
 @app.get("/g/{game_code}/api/state")
@@ -425,14 +462,17 @@ async def ws_player(websocket: WebSocket, game_code: str) -> None:
         await websocket.send_json({"type": "error", "message": str(exc)})
         await websocket.close(code=1008)
         return
-    await room.manager.add("player", websocket, player.id)
-    await websocket.send_json({"type": "joined", "player_id": player.id})
-    await room.manager.broadcast()
+    if not await room.manager.add("player", websocket, player.id):
+        return
     try:
+        await websocket.send_json({"type": "joined", "player_id": player.id})
+        await room.manager.broadcast()
         while True:
             message = await websocket.receive_json()
             await handle_player_message(room, player.id, message)
     except WebSocketDisconnect:
+        pass
+    finally:
         await room.manager.remove("player", websocket, player.id)
         await room.manager.broadcast()
 
@@ -442,12 +482,15 @@ async def ws_display(websocket: WebSocket, game_code: str) -> None:
     room = await websocket_room(websocket, game_code)
     if room is None:
         return
-    await room.manager.add("display", websocket)
-    await room.manager.broadcast()
+    if not await room.manager.add("display", websocket):
+        return
     try:
+        await room.manager.broadcast()
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         await room.manager.remove("display", websocket)
 
 
@@ -461,21 +504,27 @@ async def ws_host(websocket: WebSocket, game_code: str) -> None:
         await websocket.send_json({"type": "error", "message": "Host PIN required."})
         await websocket.close(code=1008)
         return
-    await room.manager.add("host", websocket)
-    await room.manager.broadcast()
+    if not await room.manager.add("host", websocket):
+        return
     try:
+        await room.manager.broadcast()
         while True:
             message = await websocket.receive_json()
             await handle_host_message(room, message)
     except WebSocketDisconnect:
+        pass
+    finally:
         await room.manager.remove("host", websocket)
 
 
 async def handle_player_message(room: GameRoom, player_id: str, message: dict[str, Any]) -> None:
     action = message.get("action")
+    # A late buzz or vote can advance a timer even when the action is rejected.
+    deadline = room.state.timer_deadline
     try:
         if action == "buzz":
-            room.state.buzz(player_id)
+            if not room.state.buzz(player_id) and deadline == room.state.timer_deadline:
+                return
         elif action == "select_clue":
             room.state.pick_clue(str(message.get("clue_id")), message.get("board_number"), player_id)
         elif action == "vote_response":
@@ -484,8 +533,11 @@ async def handle_player_message(room: GameRoom, player_id: str, message: dict[st
             room.state.submit_final_wager(player_id, int(message.get("wager", 0)))
         elif action == "final_answer":
             room.state.submit_final_answer(player_id, str(message.get("answer", "")))
-    except ValueError:
-        pass
+        else:
+            return
+    except (TypeError, ValueError):
+        if deadline == room.state.timer_deadline:
+            return
     await room.manager.broadcast()
 
 
@@ -570,10 +622,11 @@ def _optional_int(value: Any) -> int | None:
 
 
 if __name__ == "__main__":
-    url = get_join_url(DEFAULT_ROOM.code)
-    print(f"\n{STATE.title}")
+    room = default_room()
+    url = get_join_url(room.code)
+    print(f"\n{room.state.title}")
     print(f"Player join URL: {url}")
     print(f"Host controls:    {url}/host")
     print(f"Main display:     {url}/display")
     print("New game display: http://127.0.0.1:8000/display\n")
-    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run(app, host="0.0.0.0", port=8000, reload=False)

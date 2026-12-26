@@ -5,6 +5,7 @@ import io
 import random
 import secrets
 import socket
+from array import array
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
@@ -100,8 +101,7 @@ class GameState:
     maximum_players: int = 24
     sound_enabled: bool = True
     clues: dict[str, Clue] = field(default_factory=dict)
-    source_clues: dict[str, Clue] = field(default_factory=dict)
-    _game_options: list[str] = field(default_factory=list, init=False, repr=False)
+    bank: ClueBank | None = field(default=None, repr=False)
     current_game_selection: str = "random"
     players: dict[str, Player] = field(default_factory=dict)
     status: str = "lobby"
@@ -133,27 +133,26 @@ class GameState:
     final_entries: dict[str, FinalEntry] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.source_clues:
-            self.source_clues = clone_clues(self.clues)
-        self._game_options = collect_game_options(self.source_clues)
-        if self.source_clues:
-            try:
-                self.clues = self.build_game_clues(self.current_game_selection)
-            except ValueError:
-                self.clues = clone_clues(self.source_clues)
+        if self.bank is None:
+            self.bank = ClueBank.from_memory(self.clues)
+        if self.bank.count:
+            self.clues = self.bank.select(self.current_game_selection)
 
     @property
     def game_options(self) -> list[str]:
-        return list(self._game_options)
+        return self.bank.options
 
     def load_source(self, clues: dict[str, Clue]) -> None:
         if not clues:
             raise ValueError("A clue source must include at least one clue.")
-        self.source_clues = clone_clues(clues)
-        self._game_options = collect_game_options(self.source_clues)
-        if self.current_game_selection != "random" and self.current_game_selection not in self.game_options:
-            self.current_game_selection = "random"
-        self.load_game(self.build_game_clues(self.current_game_selection))
+        bank = ClueBank.from_memory(clues)
+        selection = self.current_game_selection
+        if selection != "random" and selection not in bank.games:
+            selection = "random"
+        selected = bank.select(selection)
+        self.bank = bank
+        self.current_game_selection = selection
+        self.load_game(selected)
 
     def load_game(self, clues: dict[str, Clue]) -> None:
         if not clues:
@@ -162,52 +161,10 @@ class GameState:
         self.reset()
 
     def set_game_selection(self, selection: str) -> None:
-        clean_selection = selection.strip() or "random"
-        if clean_selection != "random" and clean_selection not in self.game_options:
-            raise ValueError("Unknown game ID.")
-        self.current_game_selection = clean_selection
-        self.load_game(self.build_game_clues(clean_selection))
-
-    def build_game_clues(self, selection: str) -> dict[str, Clue]:
-        if selection != "random":
-            selected = {cid: clue for cid, clue in self.source_clues.items() if clue.game_id == selection}
-            if not selected:
-                raise ValueError("No clues found for that game ID.")
-            return clone_clues(selected)
-        return self.build_random_game()
-
-    def build_random_game(self) -> dict[str, Clue]:
-        selected: dict[str, Clue] = {}
-        for round_name, values in ROUND_VALUES.items():
-            selected.update(self.random_round_clues(round_name, values))
-        if not selected:
-            return clone_clues(self.source_clues)
-        final_clues = [clue for clue in self.source_clues.values() if clue.round == FINAL_ROUND]
-        if final_clues:
-            clue = replace(random.choice(final_clues), used=False)
-            selected[clue.id] = clue
-        return selected
-
-    def random_round_clues(self, round_name: str, values: tuple[int, ...]) -> dict[str, Clue]:
-        by_category: dict[str, dict[int, list[Clue]]] = {}
-        for clue in self.source_clues.values():
-            if clue.round != round_name:
-                continue
-            by_category.setdefault(clue.category, {}).setdefault(clue.value, []).append(clue)
-        usable_categories = [
-            category
-            for category, by_value in by_category.items()
-            if all(by_value.get(value) for value in values)
-        ]
-        if len(usable_categories) < 6:
-            return {}
-
-        selected: dict[str, Clue] = {}
-        for category in random.sample(usable_categories, 6):
-            for value in values:
-                clue = replace(random.choice(by_category[category][value]), used=False)
-                selected[clue.id] = clue
-        return selected
+        selection = selection.strip() or "random"
+        selected = self.bank.select(selection)
+        self.current_game_selection = selection
+        self.load_game(selected)
 
     def add_or_update_player(self, player_id: str | None, name: str) -> Player:
         clean_name = (name or "Player").strip()[:32] or "Player"
@@ -261,7 +218,7 @@ class GameState:
         return {name: sorted(items, key=lambda c: c["value"]) for name, items in categories.items()}
 
     def start_game(self) -> None:
-        self.clues = self.build_game_clues(self.current_game_selection)
+        self.clues = self.bank.select(self.current_game_selection)
         self.status = "board"
         self.current_round = "Jeopardy"
         self.current_clue_id = None
@@ -681,7 +638,7 @@ class GameState:
         state["auto_host"] = self.auto_host
         state["game_selection"] = self.current_game_selection
         state["game_options"] = self.game_options
-        state["source_clue_count"] = len(self.source_clues)
+        state["source_clue_count"] = self.bank.count
         state["final_entries"] = {
             pid: {
                 "player": self.players[pid].public_dict(),
@@ -720,7 +677,7 @@ def load_clues_from_text(csv_text: str) -> dict[str, Clue]:
     return _load_clues_from_reader(csv.DictReader(io.StringIO(csv_text), dialect=sniff_csv_dialect(csv_text[:8192])))
 
 
-def _load_clues_from_reader(reader: csv.DictReader) -> dict[str, Clue]:
+def _validate_header(reader: csv.DictReader) -> None:
     if not reader.fieldnames:
         raise ValueError("CSV file is empty.")
     missing = REQUIRED_CSV_COLUMNS - set(reader.fieldnames)
@@ -729,38 +686,46 @@ def _load_clues_from_reader(reader: csv.DictReader) -> dict[str, Clue]:
     if "answer" not in reader.fieldnames and "correct_response" not in reader.fieldnames:
         raise ValueError("CSV is missing required column: answer or correct_response.")
 
-    clues: dict[str, Clue] = {}
+
+def _load_clues_from_reader(reader: csv.DictReader) -> dict[str, Clue]:
+    _validate_header(reader)
+    clues = {}
     for index, row in enumerate(reader, start=1):
-        round_name = normalize_round(row["round"])
-        category = row["category"].strip()
-        raw_value = (row.get("value") or "0").strip()
-        try:
-            value = int(raw_value) if raw_value else 0
-        except ValueError as exc:
-            raise ValueError(f"Row {index} has an invalid value: {raw_value}.") from exc
-        clue_text = row["clue"].strip()
-        answer = (row.get("answer") or row.get("correct_response") or "").strip()
-        if not round_name or not category or not clue_text or not answer:
-            raise ValueError(f"Row {index} is missing round, category, clue, or answer text.")
-        source_clue_id = (row.get("clue_id") or "").strip()
-        game_id = (row.get("game_id") or "").strip() or None
-        clue_id = source_clue_id or f"{round_name}:{category}:{value}:{index}"
-        if game_id:
-            clue_id = f"{game_id}:{clue_id}"
-        clues[clue_id] = Clue(
-            id=clue_id,
-            round=round_name,
-            category=category,
-            value=value,
-            clue=clue_text,
-            answer=answer,
-            accepted_answers=(row.get("accepted_answers") or "").strip(),
-            daily_double=(row.get("daily_double") or "").strip().lower() in {"true", "1", "yes", "y"},
-            game_id=game_id,
-        )
+        clue = _parse_clue(index, row)
+        clues[clue.id] = clue
     if not clues:
         raise ValueError("CSV contains no clues.")
     return clues
+
+
+def _parse_clue(index: int, row: dict[str, str]) -> Clue:
+    round_name = normalize_round(row["round"])
+    category = row["category"].strip()
+    raw_value = (row.get("value") or "0").strip()
+    try:
+        value = int(raw_value) if raw_value else 0
+    except ValueError as exc:
+        raise ValueError(f"Row {index} has an invalid value: {raw_value}.") from exc
+    clue_text = row["clue"].strip()
+    answer = (row.get("answer") or row.get("correct_response") or "").strip()
+    if not round_name or not category or not clue_text or not answer:
+        raise ValueError(f"Row {index} is missing round, category, clue, or answer text.")
+    source_clue_id = (row.get("clue_id") or "").strip()
+    game_id = (row.get("game_id") or "").strip() or None
+    clue_id = source_clue_id or f"{round_name}:{category}:{value}:{index}"
+    if game_id:
+        clue_id = f"{game_id}:{clue_id}"
+    return Clue(
+        id=clue_id,
+        round=round_name,
+        category=category,
+        value=value,
+        clue=clue_text,
+        answer=answer,
+        accepted_answers=(row.get("accepted_answers") or "").strip(),
+        daily_double=(row.get("daily_double") or "").strip().lower() in {"true", "1", "yes", "y"},
+        game_id=game_id,
+    )
 
 
 def normalize_round(raw_round: str) -> str:
@@ -779,8 +744,103 @@ def game_id_sort_key(game_id: str) -> tuple[int, int | str]:
     return (0, int(game_id)) if game_id.isdigit() else (1, game_id.lower())
 
 
-def collect_game_options(clues: dict[str, Clue]) -> list[str]:
-    return sorted({clue.game_id for clue in clues.values() if clue.game_id}, key=game_id_sort_key)
+class ClueBank:
+    """Shared row lookup for a local CSV, or a private in-memory upload."""
+
+    def __init__(self) -> None:
+        self.path: Path | None = None
+        self.memory: list[Clue] = []
+        self.offsets = array("Q")
+        self.games: dict[str, list[int]] = {}
+        self.finals: list[int] = []
+        self.categories: dict[str, dict[str, dict[int, list[int]]]] = {
+            name: {} for name in ROUND_VALUES
+        }
+        self.options: list[str] = []
+        self.count = 0
+
+    @classmethod
+    def from_csv(cls, path: Path) -> ClueBank:
+        bank = cls()
+        bank.path = path
+        with path.open(newline="", encoding="utf-8-sig") as handle:
+            bank.dialect = sniff_csv_dialect(handle.read(8192))
+            handle.seek(0)
+            # readline preserves seek cookies. DictReader consumes a whole logical
+            # record, including any quoted newlines, before we save the next one.
+            reader = csv.DictReader(iter(handle.readline, ""), dialect=bank.dialect)
+            _validate_header(reader)
+            bank.columns = reader.fieldnames
+            offset = handle.tell()
+            for index, row in enumerate(reader, 1):
+                bank.offsets.append(offset)
+                bank._index(_parse_clue(index, row))
+                offset = handle.tell()
+        bank._finish()
+        return bank
+
+    @classmethod
+    def from_memory(cls, clues: dict[str, Clue]) -> ClueBank:
+        bank = cls()
+        bank.memory = list(clues.values())
+        for clue in bank.memory:
+            bank._index(clue)
+        bank._finish()
+        return bank
+
+    def _index(self, clue: Clue) -> None:
+        row = self.count
+        self.count += 1
+        if clue.game_id:
+            self.games.setdefault(clue.game_id, []).append(row)
+        if clue.round == FINAL_ROUND:
+            self.finals.append(row)
+        elif clue.round in ROUND_VALUES and clue.value in ROUND_VALUES[clue.round]:
+            values = self.categories[clue.round].setdefault(clue.category, {})
+            values.setdefault(clue.value, []).append(row)
+
+    def _finish(self) -> None:
+        self.options = sorted(self.games, key=game_id_sort_key)
+        for name, categories in self.categories.items():
+            self.categories[name] = {
+                category: values for category, values in categories.items()
+                if len(values) == len(ROUND_VALUES[name])
+            }
+
+    def _random_rows(self) -> list[int]:
+        rows = []
+        for name, categories in self.categories.items():
+            if len(categories) < 6:
+                continue
+            for category in random.sample(list(categories), 6):
+                rows.extend(random.choice(categories[category][value]) for value in ROUND_VALUES[name])
+        if not rows:
+            # Small practice boards can be played as supplied.
+            if self.count <= 61 or self.path is None:
+                return list(range(self.count))
+            if self.options:
+                return self.games[random.choice(self.options)]
+            raise ValueError("No complete round or game ID in the default bank.")
+        if self.finals:
+            rows.append(random.choice(self.finals))
+        return rows
+
+    def select(self, selection: str) -> dict[str, Clue]:
+        rows = self._random_rows() if selection == "random" else self.games.get(selection)
+        if not rows:
+            raise ValueError("Unknown game ID.")
+        if self.path is None:
+            return {self.memory[i].id: replace(self.memory[i], used=False) for i in rows}
+
+        # Each selection has its own cursor and mutable Clue objects.
+        selected = {}
+        with self.path.open(newline="", encoding="utf-8-sig") as handle:
+            reader = csv.DictReader(iter(handle.readline, ""), fieldnames=self.columns, dialect=self.dialect)
+            for i in rows:
+                handle.seek(self.offsets[i])
+                clue = _parse_clue(i + 1, next(reader))
+                selected[clue.id] = clue
+        return selected
 
 
 def clone_clues(clues: dict[str, Clue]) -> dict[str, Clue]:
