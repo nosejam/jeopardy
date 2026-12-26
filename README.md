@@ -46,6 +46,19 @@ PUBLIC_BASE_URL=https://your-app.example.com
 
 When `PUBLIC_BASE_URL` is not set, the app keeps using the detected local network IP for laptop-hosted games.
 
+## Render Blueprint
+
+Use the root `render.yaml` with the GitHub `main` branch. For an existing
+service, confirm its dashboard name matches the YAML service name and review
+the sync plan for adoption of that service. Cancel if it proposes a duplicate.
+The plan is omitted to preserve the existing instance type. For a new service,
+choose the desired plan explicitly and set `PUBLIC_BASE_URL` to the public HTTPS
+origin. For an existing service verify that variable in the dashboard.
+
+Keep one instance and one worker because game rooms live in process memory.
+Deploy between games, as a restart clears active rooms. Use `/health` for
+readiness checks without creating a game.
+
 ## Finding The Local IP
 
 The app prints the detected local URL when it starts. If that address does not work, find the laptop IP manually:

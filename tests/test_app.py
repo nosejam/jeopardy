@@ -106,6 +106,13 @@ def test_display_creates_unique_game_rooms_and_landing_has_role_choices():
     assert "Host This Game" in response.text
 
 
+def test_health_check_does_not_create_rooms():
+    rooms = set(app.ROOMS)
+    with TestClient(app.app) as client:
+        assert client.get("/health").json() == {"status": "ok"}
+    assert set(app.ROOMS) == rooms
+
+
 def test_root_redirects_to_display():
     client = authenticated_client()
 

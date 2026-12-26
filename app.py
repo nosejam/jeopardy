@@ -199,6 +199,11 @@ def require_host_cookie(request: Request, room: GameRoom) -> None:
         raise HTTPException(status_code=403, detail="Host PIN required.")
 
 
+@app.get("/health", include_in_schema=False)
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index() -> RedirectResponse:
     return RedirectResponse("/display", status_code=303)

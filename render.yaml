@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: jeopardy
+    runtime: python
+    branch: main
+    # Omit plan to retain the existing service's compute plan on adoption.
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PUBLIC_BASE_URL
+        sync: false
