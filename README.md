@@ -51,7 +51,7 @@ When `PUBLIC_BASE_URL` is not set, the app keeps using the detected local networ
 Use the root `render.yaml` with the GitHub `main` branch. For an existing
 service, confirm its dashboard name matches the YAML service name and review
 the sync plan for adoption of that service. Cancel if it proposes a duplicate.
-The plan is omitted to preserve the existing instance type. For a new service,
+The Blueprint matches the existing Free instance in Virginia. For a new service,
 choose the desired plan explicitly and set `PUBLIC_BASE_URL` to the public HTTPS
 origin. For an existing service verify that variable in the dashboard.
 
