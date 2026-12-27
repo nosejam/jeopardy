@@ -1,9 +1,7 @@
-window.createClueTimer = function (element, { sound = false } = {}) {
+window.createClueTimer = function (element) {
   let deadline = null;
   let label = "";
   let interval = null;
-  let soundedResponse = null;
-  let lastBuzzTimeout = null;
   const labels = {
     open: "Buzzers open in",
     buzz: "Buzz in",
@@ -20,19 +18,9 @@ window.createClueTimer = function (element, { sound = false } = {}) {
 
   return function update(state) {
     clearInterval(interval);
-    if (sound && state.buzz_timeout_number != null) {
-      if (lastBuzzTimeout != null && state.buzz_timeout_number !== lastBuzzTimeout) {
-        window.JeopardyAudio?.play("incorrect");
-      }
-      lastBuzzTimeout = state.buzz_timeout_number;
-    }
     element.hidden = state.timer_remaining == null && !state.response_expired;
     if (state.response_expired) {
       element.textContent = "Time's up";
-      if (sound && soundedResponse !== state.response_number) {
-        soundedResponse = state.response_number;
-        window.JeopardyAudio?.play("timeout");
-      }
     } else if (!element.hidden) {
       label = labels[state.timer_phase] || "Time";
       deadline = performance.now() + state.timer_remaining * 1000;

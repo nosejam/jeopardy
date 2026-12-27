@@ -5,7 +5,7 @@ const screens = {
   scoreboard: document.getElementById("displayScoreboard")
 };
 let lastState = {};
-const updateClueTimer = createClueTimer(document.getElementById("displayClueTimer"), { sound: true });
+const updateClueTimer = createClueTimer(document.getElementById("displayClueTimer"));
 const gameBase = `/g/${window.JEOPARDY_GAME_CODE}`;
 const reconnect = roomReconnect(connectDisplay, event => {
   updateClueTimer({});
@@ -16,7 +16,11 @@ connectDisplay();
 function connectDisplay() {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${protocol}://${location.host}${gameBase}/ws/display`);
-  socket.onclose = reconnect.disconnected;
+  socket.onclose = event => {
+    window.JeopardyAudio?.update({}, lastState);
+    lastState = {};
+    reconnect.disconnected(event);
+  };
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
     if (message.type === "state") {
@@ -27,17 +31,13 @@ function connectDisplay() {
 }
 
 function show(which) {
+  document.getElementById("cornerJoin").hidden = which === "lobby";
   Object.entries(screens).forEach(([name, node]) => node.classList.toggle("hidden", name !== which));
 }
 
 function renderDisplay(state) {
   updateClueTimer(state);
-  if (window.JeopardyAudio) {
-    if (!lastState.buzzer_open && state.buzzer_open) JeopardyAudio.play("open");
-    if (!lastState.first_buzzer && state.first_buzzer) JeopardyAudio.play("buzz");
-    if (state.status === "daily_double_intro" && lastState.status !== "daily_double_intro") JeopardyAudio.play("daily");
-    if (state.status === "final" && lastState.status !== "final") JeopardyAudio.play("final");
-  }
+  window.JeopardyAudio?.update(state, lastState);
   lastState = state;
 
   document.getElementById("joinUrl").textContent = state.join_url || location.origin;

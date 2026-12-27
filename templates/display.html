@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }} Display</title>
-  <link rel="stylesheet" href="/static/css/main.css">
+  <link rel="stylesheet" href="/static/css/main.css?v=join">
 </head>
 <body class="display-body">
   <main id="displayRoot" class="display-root">
@@ -18,6 +18,7 @@
             <div id="joinUrl" class="join-url">{{ join_url }}</div>
           </div>
         </div>
+        <button type="button" id="enableSound" class="primary" hidden>Enable sound</button>
       </div>
       <div>
         <h2><span id="playerCount">0</span> Players</h2>
@@ -47,11 +48,14 @@
       <h1 id="scoreboardTitle">Scoreboard</h1>
       <div id="rankings" class="rankings"></div>
     </section>
+    <a id="cornerJoin" href="{{ join_url }}" hidden>
+      <img src="/g/{{ game_code }}/qr" alt="Scan to join this game">
+    </a>
   </main>
-  <script src="/static/js/audio.js?v=2"></script>
-  <script src="/static/js/clue-timer.js?v=2"></script>
+  <script src="/static/js/audio.js?v=4"></script>
+  <script src="/static/js/clue-timer.js?v=3"></script>
   <script>window.JEOPARDY_GAME_CODE = "{{ game_code }}";</script>
   <script src="/static/js/room-reconnect.js"></script>
-  <script src="/static/js/display.js?v=8"></script>
+  <script src="/static/js/display.js?v=10"></script>
 </body>
 </html>

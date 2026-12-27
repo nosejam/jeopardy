@@ -238,7 +238,7 @@ def test_clue_timeout_and_board_control(monkeypatch):
     assert state.answer_revealed and regular[0].used
     assert first.score == second.score == 0
 
-    assert state.buzz_timeout_number == 1
+    assert state.sound_event == 1 and state.sound_cue == "timeout"
     now = 125
     assert state.expire_timer() and state.status == "board"
     state.pick_clue(regular[1].id, state.board_number)
@@ -247,13 +247,16 @@ def test_clue_timeout_and_board_control(monkeypatch):
     assert state.timer_deadline == 130
     now = 130
     assert state.expire_timer() and state.response_expired
+    assert state.sound_event == 2 and state.sound_cue == "timeout"
     state.mark_incorrect()
+    assert state.sound_event == 2
     assert first.score == -regular[1].value
     assert state.buzzer_open and state.timer_deadline == 145
     assert not state.buzz(first.id)
     assert state.buzz(second.id)
     state.mark_correct()
     assert state.answer_revealed and state.timer_deadline == 135
+    assert state.sound_event == 3 and state.sound_cue == "correct"
     now = 135
     assert state.expire_timer()
     assert state.public_state(second.id)["can_pick_clue"]
@@ -302,6 +305,8 @@ def test_auto_host_team_vote(monkeypatch, ballots, award):
     assert state.expire_timer() and state.status == "board"
     assert state.public_state("a")["revealed_answer"] is None
     assert clue.used and state.players["c"].score == award * clue.value
+    assert state.sound_event == 1
+    assert state.sound_cue == ("correct" if award == 1 else "incorrect")
     assert state.board_selector == ("c" if award == 1 else "a")
 
 
@@ -339,6 +344,21 @@ def test_incorrect_player_cannot_buzz_same_clue_after_reopen():
 
     assert state.buzz(p1.id) is False
     assert state.buzz(p2.id) is True
+
+
+def test_incorrect_sound_without_score_deduction():
+    state = make_state()
+    state.incorrect_subtracts_points = False
+    player = state.add_or_update_player("p1", "Sarah")
+    state.select_clue(first_regular_clue(state).id)
+    state.open_buzzers()
+    assert state.buzz(player.id)
+    state.mark_incorrect()
+    assert player.score == 0
+    assert state.display_state("", "")["sound_cue"] == "incorrect"
+    assert state.host_state("", "")["sound_event"] == 1
+    state.set_score(player.id, 900)
+    assert state.sound_event == 1
 
 
 def test_incorrect_subtracts_points_and_correct_marks_clue_used():
@@ -437,8 +457,12 @@ def test_final_jeopardy_wager_calculations_and_locks():
     state.reveal_final_clue()
     state.submit_final_answer(p1.id, "Arizona")
     state.submit_final_answer(p2.id, "Nevada")
+    assert state.display_state("", "")["final_thinking"]
     state.judge_final(p1.id, True)
+    assert state.sound_cue == "correct"
+    assert not state.display_state("", "")["final_thinking"]
     state.judge_final(p2.id, False)
+    assert state.sound_cue == "incorrect"
 
     assert state.players[p1.id].score == 4000
     assert state.players[p2.id].score == 2000
@@ -457,6 +481,7 @@ def test_final_jeopardy_starts_with_category_and_wagers_before_clue_reveal():
     public = state.public_state(player.id)
     assert public["status"] == "final"
     assert public["final_phase"] == "wagers"
+    assert not state.display_state("", "")["final_thinking"]
     assert public["final_category"]
     assert public["final_wager_submitted"] is False
     assert public["final_answer_submitted"] is False

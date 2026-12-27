@@ -114,7 +114,8 @@ class GameState:
     auto_host: bool = False
     eligible_voters: set[str] = field(default_factory=set)
     votes: dict[str, bool] = field(default_factory=dict)
-    buzz_timeout_number: int = 0
+    sound_event: int = 0
+    sound_cue: str | None = None
     response_expired: bool = False
     response_number: int = 0
     board_number: int = 0
@@ -329,10 +330,11 @@ class GameState:
         if phase == "open":
             self.open_buzzers()
         elif phase == "buzz":
-            self.buzz_timeout_number += 1
+            self.cue_sound("timeout")
             self.finish_clue()
         elif phase == "respond":
             self.response_expired = True
+            self.cue_sound("timeout")
         elif phase == "auto_respond":
             self.begin_voting()
         elif phase == "vote":
@@ -357,6 +359,11 @@ class GameState:
         self.response_number += 1
         return True
 
+    def cue_sound(self, cue: str) -> None:
+        if self.sound_enabled:
+            self.sound_event += 1
+            self.sound_cue = cue
+
     def mark_correct(self, wager: int | None = None) -> None:
         player_id = self.daily_double_player if self.daily_double_active else self.current_respondent
         if not player_id:
@@ -367,6 +374,7 @@ class GameState:
         self._ensure_not_judged(player_id)
         amount = self._score_amount(wager)
         self.players[player_id].score += amount
+        self.cue_sound("correct")
         self.judged_respondents.add(player_id)
         self.board_selector = player_id
         self.finish_clue()
@@ -379,6 +387,8 @@ class GameState:
         amount = self._score_amount(wager)
         if self.incorrect_subtracts_points:
             self.players[player_id].score -= amount
+        if not self.response_expired:
+            self.cue_sound("incorrect")
         self.judged_respondents.add(player_id)
         self.locked_out.add(player_id)
         self.close_buzzers()
@@ -414,6 +424,7 @@ class GameState:
         player = self.players.get(self.current_respondent)
         if player:
             correct = 2 * sum(self.votes.values()) >= len(self.votes)
+            self.cue_sound("correct" if correct else "incorrect")
             if correct:
                 player.score += self._score_amount()
                 self.board_selector = player.id
@@ -540,6 +551,7 @@ class GameState:
         self.players[player_id].score += wager if correct else -wager
         entry.judged = True
         entry.correct = correct
+        self.cue_sound("correct" if correct else "incorrect")
 
     def reset_final_player(self, player_id: str, field_name: str) -> None:
         entry = self.final_entries.setdefault(player_id, FinalEntry())
@@ -578,7 +590,6 @@ class GameState:
             "buzzer_open": self.buzzer_open,
             "timer_remaining": max(0, self.timer_deadline - monotonic()) if self.timer_deadline is not None else None,
             "timer_phase": self.timer_phase,
-            "buzz_timeout_number": self.buzz_timeout_number,
             "can_vote": self.timer_phase == "vote" and player_id in self.eligible_voters and player_id not in self.votes,
             "has_voted": player_id in self.votes,
             "revealed_answer": (
@@ -615,6 +626,14 @@ class GameState:
         state = self.public_state()
         state.update({"join_url": join_url, "qr_url": qr_url})
         state["answer_revealed"] = self.answer_revealed
+        state["sound_event"] = self.sound_event
+        state["sound_cue"] = self.sound_cue
+        state["sound_enabled"] = self.sound_enabled
+        state["final_thinking"] = (
+            self.status == "final" and self.final_phase == "answers"
+            and not self.answer_revealed
+            and not any(entry.revealed_answer or entry.judged for entry in self.final_entries.values())
+        )
         state["final_reveals"] = [
             {
                 "player": self.players[pid].public_dict(),

@@ -145,6 +145,7 @@ input, select, textarea {
 .response-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
 
 .display-body {
+  --join-size: clamp(84px, 13vh, 160px);
   min-height: 100vh;
   background: var(--blue);
   color: white;
@@ -152,6 +153,22 @@ input, select, textarea {
 }
 .display-root, .display-screen { min-height: 100vh; }
 .display-screen { padding: 3vh 3vw; }
+#enableSound { margin-top: 1rem; }
+#cornerJoin {
+  position: fixed;
+  top: 1.5vh;
+  right: 1.5vw;
+  width: var(--join-size);
+  z-index: 1;
+}
+#cornerJoin img { display: block; width: 100%; border-radius: 5px; image-rendering: pixelated; }
+#displayBoard { display: flex; flex-direction: column; }
+#displayBoard .board-header, #scoreboardTitle {
+  padding-right: var(--join-size);
+  min-height: var(--join-size);
+}
+#displayBoard .jeopardy-board { flex: 1; height: auto; }
+#displayClue { padding-top: calc(var(--join-size) + 2vh); }
 #displayLobby {
   display: grid;
   grid-template-columns: 1.1fr 0.9fr;
@@ -335,6 +352,7 @@ input, select, textarea {
 }
 
 @media (max-width: 760px) {
+  #scoreboardTitle { font-size: 2rem; overflow-wrap: anywhere; }
   #displayLobby { grid-template-columns: 1fr; }
   .join-card { flex-direction: column; align-items: flex-start; }
   .jeopardy-board { grid-template-columns: repeat(2, minmax(0, 1fr)); height: auto; }

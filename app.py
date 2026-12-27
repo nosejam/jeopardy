@@ -58,8 +58,17 @@ async def lifespan(application: FastAPI):
             await cleanup
 
 
+class SoundFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 206, 304):
+            response.headers["Cache-Control"] = "public, max-age=604800"
+        return response
+
+
 app = FastAPI(title=CONFIG.get("game_title", "Jeopardy Game"), lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+app.mount("/sounds", SoundFiles(directory=ROOT / "sounds"), name="sounds")
 templates = Jinja2Templates(directory=ROOT / "templates")
 
 

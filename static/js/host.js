@@ -2,8 +2,8 @@ let hostSocket = null;
 let hostState = null;
 let lastHostState = {};
 const responseDialog = document.getElementById("responseDialog");
-const updateHostTimer = createClueTimer(document.getElementById("hostClueTimer"), { sound: true });
-const updateResponseTimer = createClueTimer(document.getElementById("responseTimer"), { sound: true });
+const updateHostTimer = createClueTimer(document.getElementById("hostClueTimer"));
+const updateResponseTimer = createClueTimer(document.getElementById("responseTimer"));
 responseDialog.addEventListener("cancel", event => event.preventDefault());
 responseDialog.querySelectorAll("[data-verdict]").forEach(button => {
   button.addEventListener("click", () => sendHost({
@@ -105,6 +105,7 @@ function connectHost() {
   hostSocket = new WebSocket(`${protocol}://${location.host}${gameBase}/ws/host`);
   hostSocket.onopen = () => document.getElementById("hostStatus").textContent = "Connected";
   hostSocket.onclose = event => {
+    lastHostState = {};
     document.getElementById("hostStatus").textContent = "Disconnected";
     reconnect.disconnected(event);
   };
@@ -123,10 +124,7 @@ function sendHost(payload) {
 }
 
 function renderHost(state) {
-  if (window.JeopardyAudio) {
-    if (!lastHostState.buzzer_open && state.buzzer_open) JeopardyAudio.play("open");
-    if (!lastHostState.first_buzzer && state.first_buzzer) JeopardyAudio.play("buzz");
-  }
+  window.JeopardyAudio?.update(state, lastHostState);
   lastHostState = state;
   hostState = state;
   autoHostToggle.disabled = false;

@@ -1,50 +1,98 @@
 (function () {
+  const AudioEngine = window.AudioContext || window.webkitAudioContext;
+  if (!AudioEngine) return;
+  const context = new AudioEngine();
   let muted = localStorage.getItem("jeopardyMuted") === "true";
-  let ctx = null;
-
-  function context() {
-    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-    return ctx;
+  const enable = document.getElementById("enableSound");
+  const files = {
+    correct: "jeopardy-correct-answer",
+    incorrect: "jeopardy-incorrect-answer",
+    timeout: "jeopardy-timer-end"
+  };
+  if (enable) files.theme = "jeopardy-final-jeopardy-thinking-music";
+  const buffers = {};
+  for (const [key, file] of Object.entries(files)) {
+    buffers[key] = fetch(`/sounds/${file}.mp3`)
+      .then(response => {
+        if (!response.ok) throw new Error(response.statusText);
+        return response.arrayBuffer();
+      })
+      .then(data => context.decodeAudioData(data))
+      .catch(() => {
+        console.warn("Could not load sound:", file);
+        return null;
+      });
   }
+
+  let musicPhase = null;
+  let music = null;
+  let effect = null;
+  let enabled = false;
 
   function unlock() {
-    if (window.AudioContext || window.webkitAudioContext) context().resume().catch(() => {});
+    if (context.state !== "running") context.resume().catch(() => {});
+  }
+  document.addEventListener("pointerdown", unlock);
+  document.addEventListener("keydown", unlock);
+  context.addEventListener("statechange", syncMusic);
+
+  // Keep a pending playback cancellable while the MP3 is loading.
+  function play(name, loop = false, volume = 1) {
+    const source = context.createBufferSource();
+    buffers[name].then(buffer => {
+      if (!buffer || (source !== music && source !== effect)) return;
+      source.buffer = buffer;
+      source.loop = loop;
+      const gain = context.createGain();
+      gain.gain.value = volume;
+      source.connect(gain).connect(context.destination);
+      source.start();
+    });
+    return source;
   }
 
-  document.addEventListener("pointerdown", unlock, { once: true });
-  document.addEventListener("keydown", unlock, { once: true });
+  function stop(source) {
+    if (source?.buffer) source.stop();
+    return null;
+  }
 
-  function tone(freq, duration, type, gainValue) {
-    if (muted || !(window.AudioContext || window.webkitAudioContext)) return;
-    const c = context();
-    const osc = c.createOscillator();
-    const gain = c.createGain();
-    osc.frequency.value = freq;
-    osc.type = type || "sine";
-    gain.gain.value = gainValue || 0.08;
-    osc.connect(gain);
-    gain.connect(c.destination);
-    osc.start();
-    gain.gain.exponentialRampToValueAtTime(0.001, c.currentTime + duration);
-    osc.stop(c.currentTime + duration);
+  function syncMusic() {
+    if (enable) enable.hidden = !enabled || muted || context.state === "running";
+    if (!enabled || muted) {
+      music = stop(music);
+      effect = stop(effect);
+    } else if (musicPhase && !music && context.state === "running") {
+      // Retain the finished source until the phase changes so a broadcast
+      // after the track ends cannot restart Final Jeopardy music.
+      music = play("theme", musicPhase === "lobby", 0.55);
+    }
+  }
+
+  function update(state, previous) {
+    enabled = Boolean(state.sound_enabled);
+    const phase = enable && (state.status === "lobby" || state.final_thinking) ? state.status : null;
+    if (phase !== musicPhase) {
+      music = stop(music);
+      musicPhase = phase;
+    }
+    syncMusic();
+    if (state.current_clue?.id !== previous.current_clue?.id || state.response_number !== previous.response_number) {
+      effect = stop(effect);
+    }
+    if (enabled && !muted && context.state === "running" && previous.sound_event != null
+        && state.sound_event !== previous.sound_event && buffers[state.sound_cue]) {
+      effect = stop(effect);
+      effect = play(state.sound_cue);
+    }
   }
 
   window.JeopardyAudio = {
+    update,
     setMuted(value) {
       muted = Boolean(value);
-      localStorage.setItem("jeopardyMuted", muted ? "true" : "false");
+      localStorage.setItem("jeopardyMuted", String(muted));
+      syncMusic();
     },
-    isMuted() {
-      return muted;
-    },
-    play(name) {
-      if (name === "open") tone(660, 0.18, "triangle", 0.07);
-      else if (name === "buzz") tone(180, 0.28, "sawtooth", 0.06);
-      else if (name === "correct") { tone(523, 0.13); setTimeout(() => tone(784, 0.16), 120); }
-      else if (name === "incorrect") tone(110, 0.35, "square", 0.04);
-      else if (name === "timeout") tone(260, 0.6, "triangle", 0.18);
-      else if (name === "daily") { tone(392, 0.14); setTimeout(() => tone(523, 0.14), 130); setTimeout(() => tone(659, 0.25), 260); }
-      else if (name === "final") { tone(330, 0.2); setTimeout(() => tone(294, 0.2), 210); setTimeout(() => tone(262, 0.35), 420); }
-    }
+    isMuted: () => muted
   };
 })();
