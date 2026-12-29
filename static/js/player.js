@@ -28,6 +28,9 @@ let playerName = localStorage.getItem(playerNameKey) || "";
 let joined = false;
 let joinPoll = null;
 let joinError = "";
+let lastState = null;
+let openTimer = null;
+let clockSamples = [];
 const reconnect = roomReconnect(connect, event => {
   updateClueTimer({});
   if (event.code === 4004) showRoomUnavailable("This game has expired.");
@@ -47,7 +50,58 @@ joinForm.addEventListener("submit", (event) => {
   connect();
 });
 
-buzzButton.addEventListener("click", () => send({ action: "buzz" }));
+function buzz() {
+  if (!buzzButton.disabled && lastState) {
+    send({ action: "buzz", buzz_round: lastState.buzz_round });
+  }
+}
+
+buzzButton.addEventListener("pointerdown", event => {
+  if (event.isPrimary && event.button === 0) buzz();
+});
+// Preserve keyboard and assistive clicks without sending again on release.
+buzzButton.addEventListener("click", event => {
+  if (event.detail === 0 || !window.PointerEvent) buzz();
+});
+
+function syncClock() {
+  send({ action: "clock_sync", sent: performance.now() });
+}
+
+function recordClockSample({sent, server}) {
+  const now = performance.now();
+  clockSamples.push({rtt: now - sent, offset: server - (sent + now) / 2});
+  if (clockSamples.length > 6) clockSamples.shift();
+  if (lastState?.timer_phase === "open") scheduleOpening(lastState);
+  if (clockSamples.length < 3) syncClock();
+}
+
+setInterval(syncClock, 20000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    clockSamples = [];
+    syncClock();
+  }
+});
+
+function scheduleOpening(state) {
+  clearTimeout(openTimer);
+  if (state.opens_at_ms == null || !clockSamples.length ||
+      state.locked_out.includes(playerId) || state.judged_respondents.includes(playerId)) return;
+
+  // The shortest round trip is least affected by temporary network queues.
+  const best = clockSamples.reduce((a, b) => a.rtt < b.rtt ? a : b);
+  const delay = state.opens_at_ms - best.offset - performance.now();
+  if (delay > 0) {
+    openTimer = setTimeout(() => scheduleOpening(state), Math.ceil(delay));
+    return;
+  }
+  updateClueTimer({});
+  buzzButton.disabled = false;
+  buzzButton.textContent = "BUZZ";
+  document.getElementById("buzzMessage").textContent = "Buzzers are open";
+}
+
 wagerForm.addEventListener("submit", (event) => {
   event.preventDefault();
   send({ action: "final_wager", wager: document.getElementById("wagerInput").value || 0 });
@@ -71,13 +125,21 @@ function connect() {
   joined = true;
   setConnection("Connecting");
 
-  socket.onopen = () => setConnection("Connected");
+  socket.onopen = () => {
+    setConnection("Connected");
+    clockSamples = [];
+    syncClock();
+  };
   socket.onclose = event => {
+    clearTimeout(openTimer);
+    lastState = null;
+    buzzButton.disabled = true;
     setConnection("Disconnected");
     reconnect.disconnected(event);
   };
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
+    if (message.type === "clock_sync") recordClockSample(message);
     if (message.type === "joined") {
       playerId = message.player_id;
       localStorage.setItem(playerIdKey, playerId);
@@ -103,17 +165,33 @@ async function loadJoinTeams() {
     }
     if (!response.ok) throw new Error("Teams unavailable");
     const state = await response.json();
-    const players = state.players || [];
-    joinTeamList.innerHTML = players.length ? players.map(player => (
-      `<button type="button" data-join-team="${escapeHtml(player.id)}" data-team-name="${escapeHtml(player.name)}">${escapeHtml(player.name)}</button>`
-    )).join("") : `<p class="muted">No teams yet.</p>`;
-    joinTeamList.querySelectorAll("[data-join-team]").forEach(button => {
-      button.addEventListener("click", () => joinTeam(button.dataset.joinTeam, button.dataset.teamName));
-    });
+    renderJoinTeams(state.players || []);
   } catch {
     joinTeamList.innerHTML = `<p class="muted">Teams unavailable.</p>`;
   }
   if (!joined) joinPoll = setTimeout(loadJoinTeams, 2500);
+}
+
+function renderJoinTeams(players) {
+  if (!players.length) {
+    joinTeamList.innerHTML = '<p class="muted">No teams yet.</p>';
+    return;
+  }
+
+  // Avoid replacing a button mid-tap when polling an unchanged roster.
+  const buttons = joinTeamList.querySelectorAll("button");
+  if (buttons.length === players.length && players.every((player, i) =>
+    buttons[i].dataset.joinTeam === player.id && buttons[i].textContent === player.name
+  )) return;
+
+  joinTeamList.replaceChildren(...players.map(player => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.joinTeam = player.id;
+    button.textContent = player.name;
+    button.addEventListener("click", () => joinTeam(player.id, player.name));
+    return button;
+  }));
 }
 
 function joinTeam(teamId, teamName) {
@@ -144,7 +222,9 @@ function render(state) {
   normalPanel.classList.toggle("hidden", isFinal || state.can_pick_clue);
   finalPanel.classList.toggle("hidden", !isFinal);
   updateClueTimer(state);
+  lastState = state;
   renderNormal(state);
+  scheduleOpening(state);
   renderRevealedResponse(state);
   renderFinal(state);
 }
@@ -203,10 +283,10 @@ function renderNormal(state) {
   if (state.revealed_answer != null) {
     message.textContent = "";
   } else if (state.first_buzzer === playerId) {
-    message.textContent = "YOU BUZZED FIRST";
+    message.textContent = "YOUR TEAM IS UP";
     buzzButton.textContent = "BUZZED";
   } else if (state.first_buzzer_name) {
-    message.textContent = `${state.first_buzzer_name} BUZZED FIRST`;
+    message.textContent = `${state.first_buzzer_name} IS UP`;
   } else if (state.locked_out && state.locked_out.includes(playerId)) {
     message.textContent = "Locked out for this clue";
   } else if (state.buzzer_open) {

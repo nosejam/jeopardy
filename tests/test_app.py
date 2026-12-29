@@ -52,8 +52,17 @@ def test_thirty_phones_share_team_slots_and_broadcast_one_winning_buzz():
             state.add_or_update_player(None, "Extra")
         state.select_clue(next(c.id for c in state.clues.values() if not c.daily_double))
         state.open_buzzers()
-        await asyncio.gather(*(app.handle_player_message(room, pid, {"action": "buzz"}) for pid, _ in phones))
-        assert state.first_buzzer == phones[0][0]
+        buzz = {"action": "buzz", "buzz_round": state.buzz_round}
+        await app.handle_player_message(room, phones[0][0], {**buzz, "buzz_round": state.buzz_round - 1})
+        assert not state.buzz_candidates
+        await asyncio.gather(*(app.handle_player_message(room, pid, buzz) for pid, _ in phones))
+        assert state.first_buzzer is None
+        assert state.buzz_candidates == set(state.players)
+        async with asyncio.timeout(2):
+            while not all(phone.send_json.await_count for _, phone in phones):
+                await asyncio.sleep(0.01)
+        assert state.first_buzzer in state.players
+        assert state.response_number == 1
         for pid, phone in phones:
             phone.send_json.assert_awaited_once()
             await room.manager.remove("player", phone, pid)
@@ -198,3 +207,27 @@ def test_only_one_host_can_claim_a_game():
     )
 
     assert response.status_code == 409
+
+
+def test_slow_display_does_not_delay_player_broadcast():
+    async def run():
+        room = app.create_room()
+        display, phone = AsyncMock(), AsyncMock()
+        team = room.state.add_or_update_player(None, "Red")
+        await room.manager.add("display", display)
+        await room.manager.add("player", phone, team.id)
+        delivered = asyncio.Event()
+
+        async def slow_send(payload):
+            await delivered.wait()
+
+        async def receive(payload):
+            delivered.set()
+
+        display.send_json.side_effect = slow_send
+        phone.send_json.side_effect = receive
+        await asyncio.wait_for(room.manager.broadcast(), timeout=2)
+        assert delivered.is_set()
+        app.ROOMS.pop(room.code)
+
+    asyncio.run(run())

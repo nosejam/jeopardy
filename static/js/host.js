@@ -237,7 +237,7 @@ function renderHostClue(state) {
       <div class="answer-box">Correct response: <strong>${escapeHtml(clue.answer)}</strong></div>
       ${clue.accepted_answers ? `<div class="answer-box">Accepted: ${escapeHtml(clue.accepted_answers)}</div>` : ""}
       <div>Buzzer: ${state.buzzer_open ? "OPEN" : "closed"}</div>
-      <div>First: <strong>${escapeHtml(state.first_buzzer_name || "None")}</strong></div>
+      <div>Selected: <strong>${escapeHtml(state.first_buzzer_name || "None")}</strong></div>
       <div>Respondent: <strong>${escapeHtml(respondent ? respondent.name : "None")}</strong></div>
       <div>Locked out: ${escapeHtml(locked.join(", ") || "None")}</div>
       <div>Correct response on display: <strong>${state.answer_revealed ? "yes" : "no"}</strong></div>

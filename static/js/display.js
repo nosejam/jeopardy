@@ -78,7 +78,7 @@ function renderClue(state) {
   if (state.timer_phase === "vote") buzzerState.textContent = "VOTE ON YOUR PHONE";
   else if (state.answer_revealed) buzzerState.textContent = "CORRECT RESPONSE";
   else if (waitingForFinalWagers) buzzerState.textContent = "FINAL JEOPARDY";
-  else if (state.first_buzzer_name) buzzerState.textContent = `${state.first_buzzer_name} BUZZED FIRST!`;
+  else if (state.first_buzzer_name) buzzerState.textContent = `${state.first_buzzer_name} IS UP!`;
   else if (state.buzzer_open) buzzerState.textContent = "BUZZERS OPEN";
   else if (state.status === "clue_complete") buzzerState.textContent = "CLUE COMPLETE";
   else buzzerState.textContent = "BUZZERS CLOSED";

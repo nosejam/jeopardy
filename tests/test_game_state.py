@@ -206,6 +206,7 @@ def test_random_game_selects_six_complete_categories():
 
 def test_first_buzz_locks_buzzer():
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     p1 = state.add_or_update_player("p1", "Sarah")
     p2 = state.add_or_update_player("p2", "Tom")
     state.select_clue(first_regular_clue(state).id)
@@ -221,6 +222,7 @@ def test_clue_timeout_and_board_control(monkeypatch):
     now = 100
     monkeypatch.setattr(game_state, "monotonic", lambda: now)
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     first = state.add_or_update_player("first", "First Team")
     second = state.add_or_update_player("second", "Second Team")
     state.start_game()
@@ -251,13 +253,15 @@ def test_clue_timeout_and_board_control(monkeypatch):
     state.mark_incorrect()
     assert state.sound_event == 2
     assert first.score == -regular[1].value
-    assert state.buzzer_open and state.timer_deadline == 145
+    assert not state.buzzer_open and state.timer_phase == "open"
+    now = 130.35
+    assert state.expire_timer() and state.buzzer_open and state.timer_deadline == 145.35
     assert not state.buzz(first.id)
     assert state.buzz(second.id)
     state.mark_correct()
-    assert state.answer_revealed and state.timer_deadline == 135
+    assert state.answer_revealed and state.timer_deadline == 135.35
     assert state.sound_event == 3 and state.sound_cue == "correct"
-    now = 135
+    now = 135.35
     assert state.expire_timer()
     assert state.public_state(second.id)["can_pick_clue"]
     with pytest.raises(ValueError):
@@ -275,6 +279,7 @@ def test_auto_host_team_vote(monkeypatch, ballots, award):
     now = 100
     monkeypatch.setattr(game_state, "monotonic", lambda: now)
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     state.auto_host = True
     for pid in ("a", "b", "c"):
         state.add_or_update_player(pid, pid)
@@ -312,6 +317,7 @@ def test_auto_host_team_vote(monkeypatch, ballots, award):
 
 def test_multiple_devices_on_same_team_buzz_for_one_player():
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     team = state.add_or_update_player("team1", "Blue Team")
     state.connect_player(team.id)
     state.connect_player(team.id)
@@ -334,6 +340,7 @@ def test_buzz_attempt_while_closed_is_ignored():
 
 def test_incorrect_player_cannot_buzz_same_clue_after_reopen():
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     p1 = state.add_or_update_player("p1", "Sarah")
     p2 = state.add_or_update_player("p2", "Tom")
     state.select_clue(first_regular_clue(state).id)
@@ -348,6 +355,7 @@ def test_incorrect_player_cannot_buzz_same_clue_after_reopen():
 
 def test_incorrect_sound_without_score_deduction():
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     state.incorrect_subtracts_points = False
     player = state.add_or_update_player("p1", "Sarah")
     state.select_clue(first_regular_clue(state).id)
@@ -363,6 +371,7 @@ def test_incorrect_sound_without_score_deduction():
 
 def test_incorrect_subtracts_points_and_correct_marks_clue_used():
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     clue = first_regular_clue(state)
     p1 = state.add_or_update_player("p1", "Sarah")
     p2 = state.add_or_update_player("p2", "Tom")
@@ -381,6 +390,7 @@ def test_incorrect_subtracts_points_and_correct_marks_clue_used():
 
 def test_correct_cannot_be_applied_twice_to_same_player():
     state = make_state()
+    state.set_timings({**state.timings, "tie_ms": 0})
     clue = first_regular_clue(state)
     player = state.add_or_update_player("p1", "Sarah")
     state.select_clue(clue.id)
@@ -564,3 +574,61 @@ def test_display_answer_reveals_to_players_as_well_as_display_and_host():
     assert public["revealed_answer"] == clue.answer
     assert display["revealed_answer"] == clue.answer
     assert host["revealed_answer"] == clue.answer
+
+
+def test_scheduled_open_and_team_draw(monkeypatch):
+    now = 100
+    monkeypatch.setattr(game_state, "monotonic", lambda: now)
+    state = make_state()
+    for pid in ("a", "b", "c"):
+        state.add_or_update_player(pid, pid)
+    state.select_clue(first_regular_clue(state).id)
+    assert state.public_state("a")["opens_at_ms"] == 105000
+    state.open_buzzers(schedule=True)
+    assert state.public_state("b")["opens_at_ms"] == 100350
+    assert not state.buzz("a")
+    now = 100.35
+    assert state.buzz("a")
+    assert state.next_deadline == pytest.approx(100.5)
+    assert not state.buzz("a")
+    now = 100.499
+    assert state.buzz("b")
+    assert state.first_buzzer is None
+    assert state.buzz_candidates == {"a", "b"}
+    monkeypatch.setattr(game_state.random, "choice", lambda candidates: sorted(candidates)[-1])
+    now = 100.5
+    assert not state.buzz("c")
+    assert state.first_buzzer == "b"
+    assert state.next_deadline == 105.5
+    assert not state.buzz_candidates
+    previous = state.buzz_round
+    state.mark_incorrect()
+    assert state.buzz_round != previous
+    now = state.next_deadline
+    assert not state.buzz("b")
+    assert state.buzz("a")
+    state.close_buzzers()
+    now += 1
+    assert not state.expire_timer() and state.first_buzzer is None
+    assert not state.buzz_candidates
+
+
+def test_custom_draw_crossing_buzz_timeout(monkeypatch):
+    now = 100
+    monkeypatch.setattr(game_state, "monotonic", lambda: now)
+    state = make_state()
+    state.auto_host = True
+    state.add_or_update_player("a", "A")
+    for invalid in (-1, 1001, False, 1.5):
+        with pytest.raises(ValueError):
+            state.set_timings({**state.timings, "tie_ms": invalid})
+    state.set_timings({**state.timings, "tie_ms": 250})
+    state.select_clue(first_regular_clue(state).id)
+    state.open_buzzers()
+    now = 114.99
+    assert state.buzz("a")
+    now = 115
+    assert not state.expire_timer()
+    now = 115.24
+    assert state.expire_timer()
+    assert state.first_buzzer == "a" and state.timer_phase == "auto_respond"

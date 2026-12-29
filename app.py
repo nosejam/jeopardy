@@ -121,7 +121,7 @@ class ConnectionManager:
             await self.send_state()
 
     def schedule_timer(self) -> None:
-        deadline = self.room.state.timer_deadline
+        deadline = self.room.state.next_deadline
         if deadline == self.scheduled_deadline:
             return
         if self.timer_handle:
@@ -152,11 +152,14 @@ class ConnectionManager:
         for pid, sockets in list(self.players.items()):
             for ws in list(sockets):
                 messages.append(("player", ws, pid, {"type": "state", "state": self.room.state.public_state(pid)}))
-        for role, ws, pid, payload in messages:
+
+        async def deliver(role, ws, pid, payload):
             try:
                 await ws.send_json(payload)
             except (RuntimeError, WebSocketDisconnect):
                 await self.remove(role, ws, pid)
+
+        await asyncio.gather(*(deliver(*message) for message in messages))
 
 
 @dataclass
@@ -207,9 +210,9 @@ def get_room(game_code: str) -> GameRoom:
 
 
 def expire_rooms() -> None:
-    cutoff = monotonic() - ROOM_IDLE_SECONDS
+    now = monotonic()
     for code, room in list(ROOMS.items()):
-        if room.empty_since is not None and room.empty_since <= cutoff:
+        if room.empty_since is not None and now >= room.empty_since + ROOM_IDLE_SECONDS:
             room.state.close_buzzers()
             room.manager.schedule_timer()
             del ROOMS[code]
@@ -478,6 +481,9 @@ async def ws_player(websocket: WebSocket, game_code: str) -> None:
         await room.manager.broadcast()
         while True:
             message = await websocket.receive_json()
+            if message.get("action") == "clock_sync":
+                await websocket.send_json({"type": "clock_sync", "sent": message.get("sent"), "server": monotonic() * 1000})
+                continue
             await handle_player_message(room, player.id, message)
     except WebSocketDisconnect:
         pass
@@ -532,7 +538,14 @@ async def handle_player_message(room: GameRoom, player_id: str, message: dict[st
     deadline = room.state.timer_deadline
     try:
         if action == "buzz":
-            if not room.state.buzz(player_id) and deadline == room.state.timer_deadline:
+            if message.get("buzz_round") != room.state.buzz_round:
+                return
+            accepted = room.state.buzz(player_id)
+            if room.state.draw_deadline is not None:
+                # No intermediate roster or winner broadcast during the draw.
+                room.manager.schedule_timer()
+                return
+            if not accepted and deadline == room.state.timer_deadline:
                 return
         elif action == "select_clue":
             room.state.pick_clue(str(message.get("clue_id")), message.get("board_number"), player_id)
@@ -575,7 +588,7 @@ async def handle_host_message(room: GameRoom, message: dict[str, Any]) -> None:
             wager = int(message.get("wager", 0)) if str(message.get("wager", "")).strip() else None
             room.state.set_daily_double(player_id, wager)
         elif action == "open_buzzers":
-            room.state.open_buzzers()
+            room.state.open_buzzers(schedule=True)
         elif action == "close_buzzers":
             room.state.close_buzzers()
         elif action in {"correct", "incorrect"}:

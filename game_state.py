@@ -15,7 +15,7 @@ from typing import Any
 NORMAL_ROUNDS = ("Jeopardy", "Double Jeopardy")
 FINAL_ROUND = "Final Jeopardy"
 DEFAULT_TIMINGS = {
-    "open": 5, "buzz": 15, "respond": 5, "reveal": 5, "auto_respond": 5,
+    "open": 5, "buzz": 15, "respond": 5, "reveal": 5, "auto_respond": 5, "tie_ms": 150,
 }
 ROUND_ALIASES = {
     "J!": "Jeopardy",
@@ -108,6 +108,9 @@ class GameState:
     current_round: str = "Jeopardy"
     current_clue_id: str | None = None
     buzzer_open: bool = False
+    buzz_round: int = 0
+    buzz_candidates: set[str] = field(default_factory=set)
+    draw_deadline: float | None = None
     timer_deadline: float | None = None
     timer_phase: str | None = None
     timings: dict[str, int] = field(default_factory=lambda: DEFAULT_TIMINGS.copy())
@@ -198,6 +201,9 @@ class GameState:
             player.connected = player.socket_count > 0
 
     def remove_player(self, player_id: str) -> None:
+        self.buzz_candidates.discard(player_id)
+        if not self.buzz_candidates:
+            self.draw_deadline = None
         self.players.pop(player_id, None)
         self.final_entries.pop(player_id, None)
         self.locked_out.discard(player_id)
@@ -287,7 +293,7 @@ class GameState:
             raise ValueError("Unknown clue.")
         return self.clues[clue_id]
 
-    def open_buzzers(self) -> None:
+    def open_buzzers(self, *, schedule: bool = False) -> None:
         if not self.current_clue:
             raise ValueError("No clue is active.")
         if self.current_clue.used:
@@ -298,12 +304,22 @@ class GameState:
             raise ValueError("Buzzers cannot open for this clue right now.")
         if self.buzzer_open:
             return
+        if schedule:
+            # Give phones advance notice even for manual opens and rebounds.
+            deadline = monotonic() + 0.35
+            if self.timer_phase != "open" or self.timer_deadline > deadline:
+                self.timer_phase = "open"
+                self.timer_deadline = deadline
+            return
         self.buzzer_open = True
         self.start_timer("buzz")
         self.first_buzzer = None
         self.current_respondent = None
 
     def close_buzzers(self) -> None:
+        self.buzz_round += 1
+        self.buzz_candidates.clear()
+        self.draw_deadline = None
         self.buzzer_open = False
         self.timer_deadline = None
         self.timer_phase = None
@@ -314,7 +330,10 @@ class GameState:
     def set_timings(self, timings: Any) -> None:
         if not isinstance(timings, dict) or timings.keys() != DEFAULT_TIMINGS.keys():
             raise ValueError("Provide every timing setting.")
-        if any(type(value) is not int or not 1 <= value <= 300 for value in timings.values()):
+        window = timings["tie_ms"]
+        if type(window) is not int or not 0 <= window <= 1000:
+            raise ValueError("Tie window must be 0 to 1000 milliseconds.")
+        if any(type(value) is not int or not 1 <= value <= 300 for key, value in timings.items() if key != "tie_ms"):
             raise ValueError("Timing settings must be whole seconds from 1 to 300.")
         self.timings = timings.copy()
 
@@ -322,7 +341,17 @@ class GameState:
         self.timer_phase = phase
         self.timer_deadline = monotonic() + self.timings[duration or phase]
 
+    @property
+    def next_deadline(self) -> float | None:
+        # A timely first tap reserves the full window even at the end of a clue.
+        return self.draw_deadline if self.draw_deadline is not None else self.timer_deadline
+
     def expire_timer(self) -> bool:
+        if self.draw_deadline is not None:
+            if monotonic() < self.draw_deadline:
+                return False
+            self.choose_respondent(random.choice(tuple(self.buzz_candidates)))
+            return True
         if self.timer_deadline is None or monotonic() < self.timer_deadline:
             return False
         phase = self.timer_phase
@@ -352,12 +381,24 @@ class GameState:
             return False
         if player_id not in self.players:
             return False
+        if self.draw_deadline is not None or self.timings["tie_ms"]:
+            if player_id in self.buzz_candidates:
+                return False
+            if self.draw_deadline is None:
+                self.draw_deadline = monotonic() + self.timings["tie_ms"] / 1000
+            self.buzz_candidates.add(player_id)
+        else:
+            self.choose_respondent(player_id)
+        return True
+
+    def choose_respondent(self, player_id: str) -> None:
+        self.draw_deadline = None
+        self.buzz_candidates.clear()
         self.first_buzzer = player_id
         self.current_respondent = player_id
         self.buzzer_open = False
         self.start_timer("auto_respond" if self.auto_host else "respond")
         self.response_number += 1
-        return True
 
     def cue_sound(self, cue: str) -> None:
         if self.sound_enabled:
@@ -397,7 +438,7 @@ class GameState:
         if self.daily_double_active or not self.reopen_after_incorrect:
             self.finish_clue()
         else:
-            self.open_buzzers()
+            self.open_buzzers(schedule=True)
 
     def begin_voting(self) -> None:
         self.answer_revealed = True
@@ -588,6 +629,8 @@ class GameState:
             "board": self.board(),
             "current_clue": clue,
             "buzzer_open": self.buzzer_open,
+            "buzz_round": self.buzz_round,
+            "opens_at_ms": self.timer_deadline * 1000 if self.timer_phase == "open" else None,
             "timer_remaining": max(0, self.timer_deadline - monotonic()) if self.timer_deadline is not None else None,
             "timer_phase": self.timer_phase,
             "can_vote": self.timer_phase == "vote" and player_id in self.eligible_voters and player_id not in self.votes,

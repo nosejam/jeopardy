@@ -111,6 +111,12 @@ disconnected. The server checks once per minute and discards the room's uploaded
 
 The first person on a team enters a display name to create it. Additional phones can join that same team from the join page by tapping the existing team name. Every phone on a team can buzz for the team. In Final Jeopardy, the first wager or response submitted by any team member locks that team’s entry.
 
+## Buzzers
+
+Phones sync their clocks with the server and receive the opening time in advance. Manual openings and rebounds after an incorrect response give phones 350 ms of advance notice. Keep the player page in the foreground during play. A tap counts on touch-down.
+
+The first eligible buzz received by the server starts a 150 ms window. Each team that buzzes within that window gets one entry, regardless of how many phones or taps it uses. The server draws one team at random and then starts its response timer. The host can adjust **Time Settings → Tie window** from 0 to 1000 milliseconds. Set it to 0 to give the first buzz the turn.
+
 ## Running Tests
 
 ```bash
