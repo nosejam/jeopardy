@@ -33,7 +33,13 @@ def load_config() -> dict[str, Any]:
 
 
 CONFIG = load_config()
-DEFAULT_BANK = ClueBank.from_csv(ROOT / CONFIG.get("question_csv", "data/jeopardy_clue_bank.csv"))
+DEFAULT_CSV = ROOT / "data/jeopardy_clue_bank.csv"
+BANK_PATH = ROOT / CONFIG.get("question_csv", DEFAULT_CSV)
+DEFAULT_BANK = ClueBank.from_csv(
+    BANK_PATH,
+    mapped_path=ROOT / "data/mapped_finals.csv" if BANK_PATH == DEFAULT_CSV else None,
+    fallback_path=ROOT / "data/original_finals.csv" if BANK_PATH == DEFAULT_CSV else None,
+)
 HOST_PIN = str(CONFIG.get("host_pin", "2468"))
 HOST_COOKIE = "jeopardy_host_auth"
 MAX_CLUE_UPLOAD_BYTES = 2_000_000

@@ -632,3 +632,15 @@ def test_custom_draw_crossing_buzz_timeout(monkeypatch):
     now = 115.24
     assert state.expire_timer()
     assert state.first_buzzer == "a" and state.timer_phase == "auto_respond"
+
+
+def test_episode_final_precedes_fallback(tmp_path):
+    header = "round,category,value,clue,answer,game_id,clue_id\n"
+    path = tmp_path / "bank.csv"
+    path.write_text(header + "J!,Test,200,First,A,1,1\nFJ!,Test,,Final,B,1,2\nJ!,Test,200,Second,C,2,3\n")
+    extra = tmp_path / "extra.csv"
+    extra.write_text(header + "FJ!,Extra,,Fallback,D,,extra\n")
+    bank = ClueBank.from_csv(path, fallback_path=extra)
+    assert set(bank.select("1")) == {"1:1", "1:2"}
+    assert set(bank.select("2")) == {"2:3", "extra"}
+    assert set(ClueBank.from_memory(load_clues_from_text(path.read_text())).select("2")) == {"2:3"}

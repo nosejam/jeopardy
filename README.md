@@ -101,6 +101,10 @@ Normal boards expect six categories with five clues each. Correct responses are 
 
 When the host selects `Random`, the app groups the loaded clue source by category, excludes categories without a full set of values, randomly chooses six categories, and randomly chooses one clue at each value. Fixed `game_id` selections use the clues from that game ID instead.
 
+The bundled bank uses `data/mapped_finals.csv` for 6,262 fixed games. Random games draw from that pool. The 42 games in `data/unmatched_games.csv` draw from `data/original_finals.csv`. A final already present on a board takes precedence. Custom CSVs use only their own clues.
+
+The mapping uses the bundled bank's game IDs. To recover air dates, we matched normalized regular clues against dated regular-round metadata from [robworks-software](https://huggingface.co/datasets/robworks-software/jeopardy-clues), using unique matches within each source. Each match had at least 10 supporting clues, except game 5500 where all seven matched. Each date maps to one game. The tab-separated `all_final_jeopardy.csv` supplied 6,222 finals. The smaller `final_jeopardy.csv` supplied 40 additional categories and responses. Those prompts relied on missing media and have text adaptations marked `text_adapted=true`. The smaller file's game IDs use a different numbering scheme. Neither raw file is required at runtime.
+
 Host-uploaded CSVs are parsed in memory for that game room and are not written to disk. Restarting the server returns new games to the configured default clue source.
 
 ## Teams

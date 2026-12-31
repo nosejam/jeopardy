@@ -815,6 +815,8 @@ class ClueBank:
         self.offsets = array("Q")
         self.games: dict[str, list[int]] = {}
         self.finals: list[int] = []
+        self.fallback_finals: list[Clue] = []
+        self.mapped_finals: dict[str, Clue] = {}
         self.categories: dict[str, dict[str, dict[int, list[int]]]] = {
             name: {} for name in ROUND_VALUES
         }
@@ -822,9 +824,15 @@ class ClueBank:
         self.count = 0
 
     @classmethod
-    def from_csv(cls, path: Path) -> ClueBank:
+    def from_csv(
+        cls, path: Path, *, fallback_path: Path | None = None, mapped_path: Path | None = None
+    ) -> ClueBank:
         bank = cls()
         bank.path = path
+        if fallback_path is not None:
+            bank.fallback_finals = list(load_clues(fallback_path).values())
+            if any(c.round != FINAL_ROUND or c.game_id for c in bank.fallback_finals):
+                raise ValueError("Fallback clues must be FJ! rows with blank game IDs.")
         with path.open(newline="", encoding="utf-8-sig") as handle:
             bank.dialect = sniff_csv_dialect(handle.read(8192))
             handle.seek(0)
@@ -838,6 +846,15 @@ class ClueBank:
                 bank.offsets.append(offset)
                 bank._index(_parse_clue(index, row))
                 offset = handle.tell()
+        if mapped_path is not None:
+            with mapped_path.open(newline="", encoding="utf-8-sig") as handle:
+                for index, row in enumerate(csv.DictReader(handle), 1):
+                    final = _parse_clue(index, row)
+                    if final.round != FINAL_ROUND or final.game_id not in bank.games:
+                        raise ValueError(f"Invalid mapped final at row {index}.")
+                    if final.game_id in bank.mapped_finals:
+                        raise ValueError(f"Duplicate final for game {final.game_id}.")
+                    bank.mapped_finals[final.game_id] = final
         bank._finish()
         return bank
 
@@ -902,6 +919,14 @@ class ClueBank:
                 handle.seek(self.offsets[i])
                 clue = _parse_clue(i + 1, next(reader))
                 selected[clue.id] = clue
+        if not any(c.round == FINAL_ROUND for c in selected.values()):
+            final = self.mapped_finals.get(selection)
+            if selection == "random" and self.mapped_finals:
+                final = random.choice(list(self.mapped_finals.values()))
+            if final is None and self.fallback_finals:
+                final = random.choice(self.fallback_finals)
+            if final is not None:
+                selected[final.id] = replace(final, used=False)
         return selected
 
 

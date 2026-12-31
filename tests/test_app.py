@@ -231,3 +231,23 @@ def test_slow_display_does_not_delay_player_broadcast():
         app.ROOMS.pop(room.code)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("selection, expected", [
+    ("1", "1:fj-2019-07-26"),
+    ("5167", "5167:fj-1997-01-13"),
+    ("114", None),
+    ("random", None),
+])
+def test_default_game_finals(selection, expected):
+    bank = app.DEFAULT_BANK
+    selected = bank.select(selection)
+    final, = [c for c in selected.values() if c.round == app.FINAL_ROUND]
+    if selection == "114":
+        assert final.game_id is None
+        assert all(final is not c for c in bank.fallback_finals)
+    else:
+        source = bank.mapped_finals[final.game_id]
+        assert final is not source and final.id == source.id
+        if expected:
+            assert final.id == expected
